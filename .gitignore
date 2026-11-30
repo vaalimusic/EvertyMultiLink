@@ -24,4 +24,6 @@ __pycache__/
 /vendor/mihomo/mihomo-*
 HABR_ARTICLE.md
 *habr*.md
+*.jks
+*.keystore
 

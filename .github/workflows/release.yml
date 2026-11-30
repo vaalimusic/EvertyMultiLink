@@ -77,11 +77,21 @@ jobs:
         run: |
           python3 android/prepare_libs.py
 
+      - name: Decode Android Keystore
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "${{ github.workspace }}/android/app/release.jks"
+
       - name: Build Release APKs
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease
+        env:
+          KEYSTORE_PATH: ${{ secrets.KEYSTORE_BASE64 != '' && format('{0}/android/app/release.jks', github.workspace) || '' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
       - name: Upload Android APK Artifacts
         uses: actions/upload-artifact@v4
