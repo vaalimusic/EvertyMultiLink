@@ -107,22 +107,21 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.platform }})
-    runs-on: macos-14
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - platform: Apple Silicon
+            runner: macos-15
             arch: arm64
-            target: aarch64-apple-darwin
           - platform: Intel
+            runner: macos-15-intel
             arch: amd64
-            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - name: Build macOS package
         run: |
           TARGET_ARCH=${{ matrix.arch }} bash installer/build-macos.sh
