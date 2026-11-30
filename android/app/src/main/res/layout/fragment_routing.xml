@@ -139,6 +139,47 @@
                 app:backgroundTint="@null"
                 android:layout_marginBottom="12dp" />
 
+            <!-- Search Custom Rules -->
+            <LinearLayout
+                android:id="@+id/layoutSearchRules"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:background="@drawable/card_background"
+                android:paddingHorizontal="10dp"
+                android:layout_marginBottom="10dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🔍"
+                    android:textSize="13sp"
+                    android:layout_marginEnd="6dp" />
+
+                <EditText
+                    android:id="@+id/etSearchRules"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:hint="Поиск по правилам (домен, IP, DIRECT, PROXY)…"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12sp"
+                    android:singleLine="true" />
+
+                <ImageView
+                    android:id="@+id/btnClearRulesSearch"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@android:drawable/ic_menu_close_clear_cancel"
+                    android:tint="@color/text_muted"
+                    android:padding="3dp"
+                    android:visibility="gone"
+                    android:contentDescription="Clear search" />
+            </LinearLayout>
+
             <!-- Custom Rules List -->
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvCustomRules"
@@ -652,6 +693,124 @@
                 android:src="@android:drawable/ic_menu_send"
                 android:contentDescription="Open Link"
                 app:tint="@color/text_muted" />
+        </LinearLayout>
+
+        <!-- 10. Self-Diagnostics Card -->
+        <LinearLayout
+            android:id="@+id/cardDiagnostics"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/card_tv_focusable"
+            android:padding="16dp"
+            android:layout_marginBottom="36dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:text="🩺"
+                    android:textSize="22sp"
+                    android:gravity="center"
+                    android:layout_marginEnd="12dp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Самодиагностика системы"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Проверка служб, туннеля, внешнего IP и тесты сайтов"
+                        android:textColor="@color/text_muted"
+                        android:textSize="12sp"
+                        android:layout_marginTop="2dp" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRunDiagnostics"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:text="Запустить"
+                    android:textColor="@color/bg_dark"
+                    android:textStyle="bold"
+                    android:textSize="12sp"
+                    android:textAllCaps="false"
+                    android:background="@drawable/btn_primary_selector"
+                    app:backgroundTint="@null" />
+            </LinearLayout>
+
+            <!-- Results container (expanded during/after test) -->
+            <LinearLayout
+                android:id="@+id/layoutDiagnosticsResults"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:layout_marginTop="14dp">
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:background="@color/border_card"
+                    android:layout_marginBottom="12dp" />
+
+                <!-- ProgressBar during test -->
+                <ProgressBar
+                    android:id="@+id/pbDiagnostics"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="6dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="@color/accent_mint"
+                    android:layout_marginBottom="12dp" />
+
+                <!-- Text report container with formatted diagnostics items -->
+                <TextView
+                    android:id="@+id/tvDiagnosticsLog"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/card_background"
+                    android:padding="12dp"
+                    android:fontFamily="monospace"
+                    android:textSize="12sp"
+                    android:textColor="@color/text_primary"
+                    android:lineSpacingExtra="4dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="end"
+                    android:layout_marginTop="10dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCopyDiagnostics"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:text="📋 Скопировать отчет"
+                        android:textColor="@color/accent_mint"
+                        android:textSize="11sp"
+                        android:textAllCaps="false"
+                        android:background="@drawable/btn_secondary_selector"
+                        app:backgroundTint="@null" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
     </LinearLayout>

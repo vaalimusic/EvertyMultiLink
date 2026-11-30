@@ -18,7 +18,8 @@ object MihomoConfigBuilder {
         policy: Policy = settings.policy,
         diagnostic: Boolean = false,
         lanAddress: String? = null,
-        proxyAuth: String? = null
+        proxyAuth: String? = null,
+        mixedPort: Int = 7890
     ): File {
         outputDir.mkdirs()
         val configFile = File(outputDir, "config.yaml")
@@ -29,7 +30,7 @@ object MihomoConfigBuilder {
         val gateway = settings.lanGatewayKey
 
         val sb = StringBuilder()
-        sb.appendLine("mixed-port: 7890")
+        sb.appendLine("mixed-port: $mixedPort")
         sb.appendLine("allow-lan: false")
         sb.appendLine("bind-address: 127.0.0.1")
         if (!proxyAuth.isNullOrEmpty()) {
@@ -239,7 +240,7 @@ object MihomoConfigBuilder {
         }
         sb.appendLine("  - AND,((IP-CIDR,$VPN_DNS/32,no-resolve),(DST-PORT,53)),VPN_DNS")
         // User rules take precedence over the default country split.
-        for (rule in settings.getCustomRules()) {
+        for (rule in settings.getCustomRules().filter { it.isEnabled }) {
             sb.appendLine("  - ${rule.toMihomoRule(mainProxyTarget)}")
         }
         if (settings.isSplitRuEnabled) {

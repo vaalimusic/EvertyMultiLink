@@ -114,6 +114,13 @@ class EvertyVpnService : VpnService() {
                 val controllerSecret = UUID.randomUUID().toString()
                 val lanAddress = if (settings.lanGatewayKey == null) null else LanGateway.address(this)
                 val proxyAuth = if (settings.isLocalProxyIsolated) "multilink:${UUID.randomUUID()}" else null
+                val mixedPort = if (settings.isLocalProxyIsolated) {
+                    runCatching {
+                        java.net.ServerSocket(0).use { it.localPort }
+                    }.getOrDefault(7890)
+                } else {
+                    7890
+                }
                 val configFile = MihomoConfigBuilder.generateConfig(
                     outputDir = mihomoDir,
                     settings = settings,
@@ -122,7 +129,8 @@ class EvertyVpnService : VpnService() {
                     policy = testPolicy ?: settings.policy,
                     diagnostic = diagnostic,
                     lanAddress = lanAddress,
-                    proxyAuth = proxyAuth
+                    proxyAuth = proxyAuth,
+                    mixedPort = mixedPort
                 )
                 Log.d(TAG, "Generated Mihomo config at ${configFile.absolutePath}")
 
@@ -207,9 +215,9 @@ class EvertyVpnService : VpnService() {
 
                     // 5. Start Tun2Socks in-process via JNI (MTU 1400 avoids mobile carrier packet fragmentation)
                     val socksTarget = if (proxyAuth != null) {
-                        "socks5://$proxyAuth@127.0.0.1:7890"
+                        "socks5://$proxyAuth@127.0.0.1:$mixedPort"
                     } else {
-                        "socks5://127.0.0.1:7890"
+                        "socks5://127.0.0.1:$mixedPort"
                     }
                     Tun2Socks.safeStart(fd, socksTarget, 1400)
 

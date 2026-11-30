@@ -1,10 +1,17 @@
 package ru.everty.multilink.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -22,6 +29,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import ru.everty.multilink.R
 import ru.everty.multilink.databinding.FragmentRoutingBinding
 import ru.everty.multilink.model.AppSettings
+import ru.everty.multilink.model.CustomRule
+import ru.everty.multilink.service.EvertyVpnService
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class RoutingFragment : Fragment() {
 
@@ -48,6 +62,7 @@ class RoutingFragment : Fragment() {
         setupPerAppVpn()
         setupProxyIsolation()
         setupAutoUpdateAndProjectLinks()
+        setupDiagnostics()
 
         // TV focus scale animations for clear visibility
         val cardFocusListener = View.OnFocusChangeListener { v, hasFocus ->
@@ -63,6 +78,7 @@ class RoutingFragment : Fragment() {
         binding.cardOpenSourceLink.onFocusChangeListener = cardFocusListener
         binding.cardGithubLink.onFocusChangeListener = cardFocusListener
         binding.cardTelegramLink.onFocusChangeListener = cardFocusListener
+        binding.cardDiagnostics.onFocusChangeListener = cardFocusListener
     }
 
     private fun setupProxyIsolation() {
@@ -238,7 +254,10 @@ class RoutingFragment : Fragment() {
         binding.spinnerRuleAction.adapter = spinnerAdapter
 
         rulesAdapter = CustomRulesAdapter(
-            rules = settings.getCustomRules(),
+            allRules = settings.getCustomRules(),
+            onRuleClick = { rule ->
+                showToggleRuleDialog(rule)
+            },
             onDeleteClick = { rule ->
                 settings.deleteCustomRule(rule.id)
                 refreshRulesList()
@@ -247,6 +266,20 @@ class RoutingFragment : Fragment() {
 
         binding.rvCustomRules.layoutManager = LinearLayoutManager(requireContext())
         binding.rvCustomRules.adapter = rulesAdapter
+
+        binding.etSearchRules.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val query = s?.toString() ?: ""
+                binding.btnClearRulesSearch.visibility = if (query.isNotEmpty()) View.VISIBLE else View.GONE
+                rulesAdapter.filter(query)
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        binding.btnClearRulesSearch.setOnClickListener {
+            binding.etSearchRules.text.clear()
+        }
 
         binding.btnAddRule.setOnClickListener {
             val text = binding.etNewRulePattern.text.toString().trim()
@@ -271,8 +304,43 @@ class RoutingFragment : Fragment() {
         }
     }
 
+    private fun showToggleRuleDialog(rule: CustomRule) {
+        val willEnable = !rule.isEnabled
+        val title = if (willEnable) "Включить правило?" else "Отключить правило?"
+        val message = if (willEnable) {
+            "Активировать правило для «${rule.pattern}»?\n\nТрафик к этому ресурсу будет направляться через ${rule.action}."
+        } else {
+            "Временно отключить правило для «${rule.pattern}»?\n\nПравило перестанет влиять на маршрутизацию до повторного включения."
+        }
+        val positiveText = if (willEnable) "Включить" else "Отключить"
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(positiveText) { _, _ ->
+                settings.toggleCustomRule(rule.id)
+                refreshRulesList()
+                Toast.makeText(
+                    requireContext(),
+                    if (willEnable) "Правило включено: ${rule.pattern}" else "Правило отключено: ${rule.pattern}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNeutralButton("Удалить") { _, _ ->
+                settings.deleteCustomRule(rule.id)
+                refreshRulesList()
+                Toast.makeText(requireContext(), "Правило удалено", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun refreshRulesList() {
         rulesAdapter.updateRules(settings.getCustomRules())
+        val query = binding.etSearchRules.text?.toString() ?: ""
+        if (query.isNotEmpty()) {
+            rulesAdapter.filter(query)
+        }
     }
 
     private fun setupPerAppVpn() {
@@ -401,6 +469,188 @@ class RoutingFragment : Fragment() {
                 if (_binding == null || !isAdded) return@runOnUiThread
                 pbLoading.visibility = View.GONE
                 appsAdapter.setApps(appItems, cbShowSystem.isChecked)
+            }
+        }.start()
+    }
+
+    private fun setupDiagnostics() {
+        binding.btnRunDiagnostics.setOnClickListener {
+            runDiagnostics()
+        }
+        binding.btnCopyDiagnostics.setOnClickListener {
+            val text = binding.tvDiagnosticsLog.text.toString()
+            if (text.isNotEmpty()) {
+                val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Everty Diagnostics", text))
+                Toast.makeText(requireContext(), "Отчет скопирован в буфер обмена", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun runDiagnostics() {
+        binding.layoutDiagnosticsResults.visibility = View.VISIBLE
+        binding.pbDiagnostics.visibility = View.VISIBLE
+        binding.btnRunDiagnostics.isEnabled = false
+        binding.btnRunDiagnostics.text = "Проверка…"
+        binding.tvDiagnosticsLog.text = "⏳ Запуск самодиагностики...\n"
+
+        Thread {
+            val sb = StringBuilder()
+            val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            sb.appendLine("═════════════════════════════════")
+            sb.appendLine("  Everty MultiLink Диагностика ($timeFmt)")
+            sb.appendLine("═════════════════════════════════\n")
+
+            // 1. VPN Service status
+            val vpnState = EvertyVpnService.currentState
+            val vpnStateStr = when (vpnState) {
+                EvertyVpnService.STATE_CONNECTED -> "✅ Подключен (ACTIVE)"
+                EvertyVpnService.STATE_CONNECTING -> "🔄 Подключение (CONNECTING)"
+                else -> "⭕ Отключен (DISCONNECTED)"
+            }
+            sb.appendLine("1. СЛУЖБА VPN:")
+            sb.appendLine("   • Статус: $vpnStateStr")
+            val forcedNode = settings.getForcedNode()
+            val selectedNode = settings.getSelectedNode()
+            if (forcedNode != null && forcedNode.isEnabled) {
+                sb.appendLine("   • Сервер (ФИКС): ${forcedNode.name} (${forcedNode.server}:${forcedNode.port})")
+            } else if (selectedNode != null) {
+                sb.appendLine("   • Режим: Multi-Link (${settings.policy.label})")
+                sb.appendLine("   • Активный узел: ${selectedNode.name} (${selectedNode.server}:${selectedNode.port})")
+            } else {
+                sb.appendLine("   • Сервер: Не выбран")
+            }
+            sb.appendLine("   • Разделение РФ (Split-RU): ${if (settings.isSplitRuEnabled) "Включено (Direct)" else "Выключено"}")
+            sb.appendLine("   • Изоляция прокси: ${if (settings.isLocalProxyIsolated) "🛡️ Включена (Защищен паролем)" else "Выключена"}")
+            sb.appendLine()
+
+            // 2. Local Mihomo Core and Ports
+            sb.appendLine("2. ЛОКАЛЬНОЕ ЯДРО:")
+            val coreResponsive = runCatching {
+                val s = java.net.Socket()
+                s.connect(java.net.InetSocketAddress("127.0.0.1", 9090), 400)
+                s.close()
+                true
+            }.getOrDefault(false)
+            sb.appendLine("   • API ядра (127.0.0.1:9090): ${if (coreResponsive) "✅ Доступно" else if (vpnState == EvertyVpnService.STATE_CONNECTED) "🔒 Защищено / Скрыто" else "⭕ Не запущено"}")
+            sb.appendLine()
+
+            // 3. Network & Internet Check
+            sb.appendLine("3. СЕТЬ И ИНТЕРНЕТ:")
+            val cm = requireContext().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = cm?.activeNetwork
+            val caps = cm?.getNetworkCapabilities(activeNet)
+            val netType = when {
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная сеть (LTE/5G)"
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+                else -> "Не определено"
+            }
+            sb.appendLine("   • Тип соединения: $netType")
+
+            // DNS Test
+            val dnsStart = System.currentTimeMillis()
+            val dnsOk = runCatching {
+                java.net.InetAddress.getByName("cloudflare.com")
+            }.isSuccess
+            val dnsTime = System.currentTimeMillis() - dnsStart
+            sb.appendLine("   • DNS-резолвинг: ${if (dnsOk) "✅ Успешно ($dnsTime мс)" else "❌ Ошибка"}")
+            sb.appendLine()
+
+            // 4. External IP & Location
+            sb.appendLine("4. ВНЕШНИЙ IP-АДРЕС:")
+            var detectedIp: String? = null
+            var detectedCountry: String? = null
+            var detectedOrg: String? = null
+
+            // Try ipwho.is or ifconfig.me
+            runCatching {
+                val url = URL("https://ipwho.is/")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.connectTimeout = 3000
+                conn.readTimeout = 3000
+                conn.setRequestProperty("User-Agent", "EvertyMultiLink-Diagnostics")
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = org.json.JSONObject(body)
+                    detectedIp = json.optString("ip")
+                    val country = json.optString("country")
+                    val flag = json.optJSONObject("flag")?.optString("emoji") ?: ""
+                    val city = json.optString("city")
+                    detectedCountry = "$flag $country, $city".trim()
+                    detectedOrg = json.optJSONObject("connection")?.optString("org")
+                }
+                conn.disconnect()
+            }
+
+            if (detectedIp == null) {
+                // Fallback to ipify
+                runCatching {
+                    val url = URL("https://api.ipify.org")
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.connectTimeout = 2500
+                    conn.readTimeout = 2500
+                    if (conn.responseCode == 200) {
+                        detectedIp = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                    }
+                    conn.disconnect()
+                }
+            }
+
+            if (detectedIp != null) {
+                sb.appendLine("   • IP: $detectedIp")
+                if (detectedCountry != null) sb.appendLine("   • Страна/город: $detectedCountry")
+                if (detectedOrg != null) sb.appendLine("   • Провайдер: $detectedOrg")
+            } else {
+                sb.appendLine("   • IP: ⚠️ Не удалось определить (проверьте соединение)")
+            }
+            sb.appendLine()
+
+            // 5. Service Endpoint Tests
+            sb.appendLine("5. ПРОВЕРКА ДОСТУПНОСТИ СЕРВИСОВ:")
+            fun testEndpoint(label: String, urlStr: String) {
+                val start = System.currentTimeMillis()
+                val res = runCatching {
+                    val url = URL(urlStr)
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.connectTimeout = 3500
+                    conn.readTimeout = 3500
+                    conn.instanceFollowRedirects = false
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    code
+                }
+                val elapsed = System.currentTimeMillis() - start
+                if (res.isSuccess) {
+                    val code = res.getOrNull() ?: 0
+                    if (code in 200..399) {
+                        sb.appendLine("   • $label: ✅ OK (${code}, ${elapsed} мс)")
+                    } else {
+                        sb.appendLine("   • $label: ⚠️ Код $code (${elapsed} мс)")
+                    }
+                } else {
+                    sb.appendLine("   • $label: ❌ Недоступен (${elapsed} мс)")
+                }
+            }
+
+            testEndpoint("Яндекс (ya.ru - RU Direct)", "https://ya.ru")
+            testEndpoint("Госуслуги (gosuslugi.ru)", "https://www.gosuslugi.ru")
+            testEndpoint("Google (generate_204)", "https://www.google.com/generate_204")
+            testEndpoint("Telegram (telegram.org)", "https://telegram.org")
+            testEndpoint("YouTube (youtube.com)", "https://www.youtube.com")
+
+            sb.appendLine("\n═════════════════════════════════")
+            sb.appendLine("  Диагностика завершена")
+            sb.appendLine("═════════════════════════════════")
+
+            val fullReport = sb.toString()
+            activity?.runOnUiThread {
+                if (_binding != null) {
+                    binding.pbDiagnostics.visibility = View.GONE
+                    binding.btnRunDiagnostics.isEnabled = true
+                    binding.btnRunDiagnostics.text = "Повторить ↻"
+                    binding.tvDiagnosticsLog.text = fullReport
+                }
             }
         }.start()
     }

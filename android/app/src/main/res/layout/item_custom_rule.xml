@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cardCustomRule"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="horizontal"
@@ -7,6 +8,7 @@
     android:background="@drawable/card_tv_focusable"
     android:padding="12dp"
     android:layout_marginBottom="8dp"
+    android:clickable="true"
     android:focusable="true">
 
     <TextView
@@ -20,7 +22,21 @@
         android:background="#1E293B"
         android:paddingHorizontal="8dp"
         android:paddingVertical="4dp"
-        android:layout_marginEnd="10dp" />
+        android:layout_marginEnd="6dp" />
+
+    <TextView
+        android:id="@+id/tvRuleStatusBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="ВЫКЛ"
+        android:textColor="@color/accent_red"
+        android:textSize="10sp"
+        android:textStyle="bold"
+        android:background="#2E1B1B"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="3dp"
+        android:layout_marginEnd="8dp"
+        android:visibility="gone" />
 
     <LinearLayout
         android:layout_width="0dp"

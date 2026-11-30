@@ -300,4 +300,11 @@ class AppSettings(context: Context) {
         val current = getCustomRules().filter { it.id != ruleId }
         saveCustomRules(current)
     }
+
+    fun toggleCustomRule(ruleId: String) {
+        val current = getCustomRules().map {
+            if (it.id == ruleId) it.copy(isEnabled = !it.isEnabled) else it
+        }
+        saveCustomRules(current)
+    }
 }
