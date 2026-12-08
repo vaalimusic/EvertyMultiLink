@@ -425,6 +425,7 @@ impl Canvas<'_> {
             | Action::RuleTarget
             | Action::ScanAntigravityPatches
             | Action::TogglePatchComponent(_)
+            | Action::ToggleMacPatchLibraries
             | Action::ApplyAntigravityPatches
             | Action::RestoreAntigravityPatches
             | Action::ToggleAntigravityAutoSelect
@@ -1953,7 +1954,11 @@ impl App {
                         x + 40.0,
                         notice_y + 10.0,
                         card_w - 80.0,
-                        "После смены режима VPN перезапустите Antigravity",
+                        if cfg!(target_os = "macos") {
+                            "На macOS переподписывается весь пакет Antigravity"
+                        } else {
+                            "После смены режима VPN перезапустите Antigravity"
+                        },
                         12.0,
                         WARNING,
                         true,
@@ -1962,7 +1967,11 @@ impl App {
                         x + 40.0,
                         notice_y + 32.0,
                         card_w - 80.0,
-                        "Так новые соединения приложения используют актуальный маршрут.",
+                        if cfg!(target_os = "macos") {
+                            "Полный оригинал хранится вне .app; доступно восстановление."
+                        } else {
+                            "Так новые соединения приложения используют актуальный маршрут."
+                        },
                         12.0,
                         MUTED,
                         false,
@@ -1973,7 +1982,7 @@ impl App {
                         (
                             multilink_core::antigravity_patch::ComponentKind::Desktop,
                             "Antigravity для macOS",
-                            "Mach-O · language_server · ARM64 / Intel / Universal",
+                            "Подпись всего .app · полная резервная копия",
                         ),
                         (
                             multilink_core::antigravity_patch::ComponentKind::Cli,
@@ -2945,6 +2954,7 @@ impl App {
             c.rect(0.0, 0.0, w, h, Color::rgba(0, 0, 0, 180), 0.0);
             let mx = (w - 660.0) / 2.0;
             let modal_height = match modal {
+                Modal::MacPatchConsent(_) => 400.0,
                 Modal::ProcessRule if cfg!(target_os = "macos") => 384.0,
                 Modal::Rule | Modal::ProcessRule | Modal::RuRule => 360.0,
                 Modal::ShareQr { .. } | Modal::LanSync { .. } => 420.0,
@@ -2957,15 +2967,41 @@ impl App {
                 c.text(
                     mx + 28.0,
                     my + 24.0,
-                    "Изменить бинарник Antigravity?",
+                    if *restore {
+                        "Восстановить Antigravity?"
+                    } else {
+                        "Применить патч Antigravity?"
+                    },
                     21.0,
                     TEXT,
                     true,
                 );
-                c.text(mx + 28.0, my + 80.0, "Antigravity и его процессы будут завершены с вашего согласия.\nОригинал сохраняется рядом с бинарником.\nПатч меняет только protobuf-поле и локальную подпись Mach-O.\nAd-hoc подпись не сохраняет доверие к подписи разработчика.\nПри отсутствии прав закройте приложение и используйте CLI-патчер.", 13.0, WARNING, false);
+                c.text(mx + 28.0, my + 78.0,
+                    if *restore {
+                        "Antigravity будет закрыт.\nВернётся весь исходный пакет вместе с подписью Google.\nПроекты и настройки пользователя не изменяются."
+                    } else {
+                        "Antigravity будет закрыт. Полная копия сохранится вне .app.\nИзменятся поле ineligible и подпись пакета приложения.\nЛокальная подпись заменит подпись Google.\nHardened Runtime и существующие разрешения сохраняются."
+                    }, 13.0, WARNING, false);
+                if !*restore {
+                    c.toggle(
+                        mx + 28.0,
+                        my + 200.0,
+                        self.mac_patch_allow_local_libraries,
+                        Action::ToggleMacPatchLibraries,
+                    );
+                    c.text(
+                        mx + 88.0,
+                        my + 204.0,
+                        "Разрешить локальную подпись Electron",
+                        13.0,
+                        TEXT,
+                        true,
+                    );
+                    c.text(mx + 28.0, my + 246.0, "Опция ослабляет проверку Team ID библиотек этого Antigravity.\nНужна для Electron; Gatekeeper и SIP глобально не отключаются.", 12.0, MUTED, false);
+                }
                 c.button(
                     mx + 28.0,
-                    my + 246.0,
+                    my + 324.0,
                     296.0,
                     if *restore {
                         "Завершить и восстановить"
@@ -2981,7 +3017,7 @@ impl App {
                 );
                 c.button(
                     mx + 336.0,
-                    my + 246.0,
+                    my + 324.0,
                     296.0,
                     "Отмена",
                     Action::Close,

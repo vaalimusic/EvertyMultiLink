@@ -133,12 +133,20 @@ pub fn detect_all_installations() -> AntigravityPatchReport {
 pub fn apply_selected_patches(
     kinds: &[ComponentKind],
 ) -> Result<Vec<PatchOperationResult>, String> {
+    apply_selected_patches_with_options(kinds, false)
+}
+
+pub fn apply_selected_patches_with_options(
+    kinds: &[ComponentKind],
+    allow_local_libraries: bool,
+) -> Result<Vec<PatchOperationResult>, String> {
     #[cfg(target_os = "macos")]
     {
-        macos::apply(kinds)
+        macos::apply(kinds, allow_local_libraries)
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = allow_local_libraries;
         let backup_dir = default_backup_dir();
         let targets = discover_all_targets();
         let mut results = Vec::new();

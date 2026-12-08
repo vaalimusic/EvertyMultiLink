@@ -149,6 +149,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test offline macOS patcher
+        run: python3 -m unittest discover -s scripts -p test_antigravity_patch.py
       - name: Build macOS package
         run: |
           TARGET_ARCH=${{ matrix.arch }} bash installer/build-macos.sh

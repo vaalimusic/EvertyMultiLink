@@ -25,6 +25,7 @@ enum Request {
     StartCore { config: String },
     StopCore,
     PollCore,
+    ActivateDns,
     EnableProxy { port: u16 },
     RestoreProxy,
     Ping,
@@ -34,6 +35,8 @@ struct Response {
     error: Option<String>,
     pid: Option<u32>,
     exit: Option<i32>,
+    #[serde(default)]
+    diagnostic: Option<String>,
 }
 
 fn send<T: Serialize>(stream: &mut impl Write, value: &T) -> io::Result<()> {
@@ -210,6 +213,12 @@ impl NetworkSession {
     pub fn stop_core(&self) -> io::Result<()> {
         self.request(Request::StopCore).map(|_| ())
     }
+    pub fn activate_dns(&self) -> io::Result<()> {
+        self.request(Request::ActivateDns).map(|_| ())
+    }
+    pub fn core_diagnostic(&self) -> io::Result<Option<String>> {
+        self.request(Request::PollCore).map(|r| r.diagnostic)
+    }
     pub fn core_exit(&self) -> io::Result<Option<i32>> {
         self.request(Request::PollCore).map(|r| r.exit)
     }
@@ -340,6 +349,83 @@ fn recover_directory(directory: &Path) -> io::Result<()> {
     fs::remove_dir_all(directory)
 }
 
+/// Check the actual DNS listener without an external lookup. Fake-IP answers
+/// this reserved .invalid name locally; transaction changes follow this check.
+fn verify_local_dns() -> io::Result<()> {
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0))?;
+    socket.connect(("127.0.0.1", 53))?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut query = vec![0x45, 0x56, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in ["everty-dns-probe", "invalid"] {
+        query.push(label.len() as u8);
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.extend_from_slice(&[0, 0, 1, 0, 1]);
+    let mut reply = [0; 512];
+    for _ in 0..3 {
+        socket.send(&query)?;
+        if let Ok(n) = socket.recv(&mut reply) {
+            if n >= 12 && reply[..2] == query[..2] && reply[2] & 0x80 != 0 && reply[3] & 0x0f == 0 {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(io::Error::other(
+        "DNS-служба Mihomo не готова; системный DNS оставлен без изменений",
+    ))
+}
+fn redact_core_log(log: &str, config: &str) -> String {
+    fn collect(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) if s.len() >= 4 => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| collect(v, out)),
+            serde_json::Value::Object(o) => {
+                for (key, value) in o {
+                    if [
+                        "password",
+                        "secret",
+                        "uuid",
+                        "private-key",
+                        "public-key",
+                        "token",
+                        "auth",
+                        "pre-shared-key",
+                    ]
+                    .iter()
+                    .any(|name| key.contains(name))
+                    {
+                        if let Some(secret) = value.as_str().filter(|s| !s.is_empty()) {
+                            out.push(secret.into());
+                        }
+                    }
+                    collect(value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_yaml::from_str::<serde_json::Value>(config) else {
+        return "Не удалось прочитать диагностику ядра".into();
+    };
+    let mut secrets = Vec::new();
+    collect(&value, &mut secrets);
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut result = log
+        .lines()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    for secret in secrets {
+        result = result.replace(&secret, "<скрыто>");
+    }
+    result.chars().take(1600).collect()
+}
+
 struct RootSession {
     directory: PathBuf,
     core: Option<Child>,
@@ -433,6 +519,14 @@ impl RootSession {
                     provider["path"] = serde_json::json!(self.directory.join("category-ru.mrs"));
                 }
                 let tun = config["tun"]["enable"].as_bool().unwrap_or(false);
+                if tun {
+                    // Reserve neither listener: Mihomo performs the final bind.
+                    // Reject another VPN's local DNS instead of changing system DNS to it.
+                    let _udp = std::net::UdpSocket::bind(("127.0.0.1", 53))
+                        .map_err(|_| io::Error::other("Порт локального DNS 127.0.0.1:53 занят. Отключите другой VPN/DNS-сервис"))?;
+                    crate::ensure_loopback_port_free(53)
+                        .map_err(|_| io::Error::other("Порт локального DNS 127.0.0.1:53 занят. Отключите другой VPN/DNS-сервис"))?;
+                }
                 fs::write(
                     self.directory.join("config.yaml"),
                     serde_yaml::to_string(&config).map_err(io::Error::other)?,
@@ -459,7 +553,8 @@ impl RootSession {
                     self.dns = Some(ProxyTransaction::prepare_dns(
                         &self.directory.join("dns.json"),
                     )?);
-                    self.dns.as_mut().unwrap().apply()?;
+                    // Activate only after the authenticated controller, TUN and
+                    // DNS listener are ready. Bootstrap downloads still need original DNS.
                 }
                 return Ok(Response {
                     pid: self.core.as_ref().map(Child::id),
@@ -472,10 +567,32 @@ impl RootSession {
                     Some(core) => core.try_wait()?.map(|status| status.code().unwrap_or(1)),
                     None => Some(0),
                 };
+                let diagnostic = exit.and_then(|_| {
+                    let log = fs::read_to_string(self.directory.join("core.log")).ok()?;
+                    let config = fs::read_to_string(self.directory.join("config.yaml")).ok()?;
+                    Some(redact_core_log(&log, &config))
+                });
                 return Ok(Response {
                     exit,
+                    diagnostic,
                     ..Default::default()
                 });
+            }
+            Request::ActivateDns => {
+                if self
+                    .core
+                    .as_mut()
+                    .map(|c| c.try_wait())
+                    .transpose()?
+                    .flatten()
+                    .is_some()
+                {
+                    return Err(io::Error::other("Mihomo завершился до включения DNS"));
+                }
+                if let Some(dns) = self.dns.as_mut() {
+                    verify_local_dns()?;
+                    dns.apply()?;
+                }
             }
             Request::EnableProxy { port } => {
                 if self.proxy.is_some() {
@@ -604,6 +721,18 @@ pub fn handle_helper_args() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostics_hide_credentials_before_returning_to_the_ui() {
+        let config = "proxies:\n  - password: xy\n    uuid: 00000000-0000-4000-8000-000000000001\n";
+        let diagnostic = redact_core_log(
+            "fatal: rejected xy and 00000000-0000-4000-8000-000000000001",
+            config,
+        );
+        assert!(diagnostic.contains("fatal"));
+        assert!(!diagnostic.contains("xy"));
+        assert!(!diagnostic.contains("00000000-0000-4000-8000-000000000001"));
+    }
+
     #[test]
     fn framed_protocol_handles_config_newlines_and_rejects_oversized_messages() {
         let mut bytes = Vec::new();

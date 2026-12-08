@@ -407,6 +407,7 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
             config["tun"]["mtu"] = json!(1500);
             config["ipv6"] = json!(true);
             config["dns"]["ipv6"] = json!(true);
+            config["dns"]["listen"] = json!("127.0.0.1:53");
             config["dns"]["respect-rules"] = json!(true);
             config["dns"]["proxy-server-nameserver"] =
                 json!(["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]);
@@ -626,12 +627,32 @@ impl Engine {
         };
         let until = Instant::now() + Duration::from_secs(12);
         while Instant::now() < until {
-            if engine.child.try_wait().ok().flatten().is_some() {
-                return Err("Mihomo отклонил конфигурацию или завершился".into());
+            match engine.child.try_wait() {
+                Ok(Some(status)) => {
+                    #[cfg(target_os = "macos")]
+                    if let CoreChild::Elevated(session) = &engine.child {
+                        if let Ok(Some(reason)) = session.core_diagnostic() {
+                            return Err(format!("Mihomo завершился ({status}): {reason}"));
+                        }
+                    }
+                    return Err(format!(
+                        "Mihomo отклонил конфигурацию или завершился ({status})"
+                    ));
+                }
+                Err(error) => return Err(format!("Не удалось проверить ядро Mihomo: {error}")),
+                Ok(None) => {}
             }
             if engine.get("version").is_ok()
                 && (!settings.tun || multilink_platform::tun_adapter_up(TUN_DEVICE))
             {
+                #[cfg(target_os = "macos")]
+                if settings.tun {
+                    if let CoreChild::Elevated(session) = &engine.child {
+                        session
+                            .activate_dns()
+                            .map_err(|e| format!("Не удалось включить DNS: {e}"))?;
+                    }
+                }
                 if settings.lan_gateway.is_some() {
                     let ip = lan_gateway_ip().ok_or("LAN-хост потерял локальный IPv4")?;
                     let endpoint = std::net::SocketAddr::from((ip, multilink_core::LAN_PORT));
@@ -1326,6 +1347,8 @@ mod tests {
         assert_eq!(tun["tun"]["enable"], true);
         assert_eq!(tun["tun"]["device"], TUN_DEVICE);
         assert_eq!(tun["find-process-mode"], "strict");
+        #[cfg(target_os = "macos")]
+        assert_eq!(tun["dns"]["listen"], "127.0.0.1:53");
         assert_eq!(
             tun["tun"]["dns-mode"],
             if cfg!(target_os = "linux") {

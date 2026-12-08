@@ -548,6 +548,7 @@ enum Action {
     ScanAntigravityPatches,
     TogglePatchComponent(multilink_core::antigravity_patch::ComponentKind),
     ApplyAntigravityPatches,
+    ToggleMacPatchLibraries,
     RestoreAntigravityPatches,
     ToggleAntigravityAutoSelect,
     ShowAntigravityPatches(bool),
@@ -703,6 +704,7 @@ struct App {
         std::collections::HashSet<multilink_core::antigravity_patch::ComponentKind>,
     antigravity_patch_status: Option<String>,
     antigravity_patch_busy: bool,
+    mac_patch_allow_local_libraries: bool,
     antigravity_auto_select: bool,
     antigravity_failed_nodes: std::collections::HashSet<String>,
     show_antigravity_patches: bool,
@@ -717,10 +719,9 @@ struct App {
     diagnostics_return_modal: Option<Modal>,
 }
 fn is_antigravity_key(key: &str) -> bool {
-    matches!(
-        key,
-        "PROCESS-NAME,antigravity.exe" | "PROCESS-NAME,Antigravity"
-    )
+    key.strip_prefix("PROCESS-NAME,").is_some_and(|name| {
+        name.eq_ignore_ascii_case("antigravity") || name.eq_ignore_ascii_case("antigravity.exe")
+    })
 }
 const SUBSCRIPTION_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const SUBSCRIPTION_RETRY: Duration = Duration::from_secs(15 * 60);
@@ -1103,6 +1104,7 @@ impl App {
             antigravity_selected_patches: std::collections::HashSet::new(),
             antigravity_patch_status: None,
             antigravity_patch_busy: false,
+            mac_patch_allow_local_libraries: false,
             antigravity_auto_select: false,
             antigravity_failed_nodes: std::collections::HashSet::new(),
             show_antigravity_patches: false,
@@ -2332,10 +2334,17 @@ impl App {
                     self.antigravity_selected_patches.insert(comp_type);
                 }
             }
+            Action::ToggleMacPatchLibraries => {
+                if self.modal == Some(Modal::MacPatchConsent(false)) && !self.antigravity_patch_busy
+                {
+                    self.mac_patch_allow_local_libraries = !self.mac_patch_allow_local_libraries;
+                }
+            }
             Action::ApplyAntigravityPatches => {
                 #[cfg(target_os = "macos")]
                 {
                     if self.modal != Some(Modal::MacPatchConsent(false)) {
+                        self.mac_patch_allow_local_libraries = false;
                         self.modal = Some(Modal::MacPatchConsent(false));
                         return;
                     }
@@ -2349,9 +2358,10 @@ impl App {
                     } else {
                         self.antigravity_patch_busy = true;
                         let updates = self.updates.clone();
+                        let allow_local_libraries = self.mac_patch_allow_local_libraries;
                         std::thread::spawn(move || {
-                            let result = multilink_core::antigravity_patch::apply_selected_patches(
-                                &selected,
+                            let result = multilink_core::antigravity_patch::apply_selected_patches_with_options(
+                                &selected, allow_local_libraries,
                             );
                             let _ = updates.send(Update::AntigravityPatchesApplied(result));
                         });
@@ -4336,6 +4346,10 @@ fn main() {
                 "statistics" => Page::Statistics,
                 _ => Page::Dashboard,
             };
+            if page == "mac-patch-consent" {
+                app.page = Page::Routing;
+                app.modal = Some(Modal::MacPatchConsent(false));
+            }
             if ["patches", "patches-backup"].contains(&page.as_str()) {
                 app.page = Page::Routing;
                 app.show_antigravity_patches = true;
@@ -5097,6 +5111,20 @@ mod routing_workflow_tests {
         );
         assert!(!app.settings.nodes[0].enabled);
         assert!(app.modal.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_patch_library_exception_requires_fresh_explicit_consent() {
+        let mut app = App::new(None);
+        app.action(Action::ApplyAntigravityPatches);
+        assert!(app.modal == Some(Modal::MacPatchConsent(false)));
+        assert!(!app.mac_patch_allow_local_libraries);
+        app.action(Action::ToggleMacPatchLibraries);
+        assert!(app.mac_patch_allow_local_libraries);
+        app.modal = None;
+        app.action(Action::ApplyAntigravityPatches);
+        assert!(!app.mac_patch_allow_local_libraries);
     }
 
     #[test]

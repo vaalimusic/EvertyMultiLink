@@ -21,9 +21,16 @@ fn targets() -> Vec<(ComponentKind, PathBuf)> {
     });
     result
 }
-fn invoke(mode: &str, path: &std::path::Path) -> Result<serde_json::Value, String> {
+fn invoke(
+    mode: &str,
+    path: &std::path::Path,
+    allow_local_libraries: bool,
+) -> Result<serde_json::Value, String> {
     let mut command = std::process::Command::new("/usr/bin/python3");
     command.args(["-c", SCRIPT, mode]).arg(path);
+    if mode == "patch" && allow_local_libraries {
+        command.arg("--allow-local-libraries");
+    }
     if mode == "patch" || mode == "restore" {
         command.args(["--stop-processes", "--yes"]);
     }
@@ -54,7 +61,7 @@ pub fn detect() -> AntigravityPatchReport {
             let states: Vec<_> = paths
                 .iter()
                 .map(|p| {
-                    invoke("status", p)
+                    invoke("status", p, false)
                         .ok()
                         .and_then(|v| v["state"].as_str().map(str::to_owned))
                 })
@@ -70,11 +77,17 @@ pub fn detect() -> AntigravityPatchReport {
             } else {
                 PatchState::NotPatched
             };
+            let has_backup = paths.iter().any(|p| {
+                backup_path(p).is_file()
+                    || invoke("status", p, false)
+                        .ok()
+                        .is_some_and(|v| v["backup"].as_bool() == Some(true))
+            });
             ComponentStatusReport {
                 kind,
                 name: kind.label().into(),
                 files: paths.iter().map(|p| p.display().to_string()).collect(),
-                has_backup: paths.iter().any(|p| backup_path(p).is_file()),
+                has_backup,
                 state,
             }
         })
@@ -85,16 +98,21 @@ pub fn detect() -> AntigravityPatchReport {
         has_backup,
     }
 }
-pub fn apply(kinds: &[ComponentKind]) -> Result<Vec<PatchOperationResult>, String> {
+pub fn apply(
+    kinds: &[ComponentKind],
+    allow_local_libraries: bool,
+) -> Result<Vec<PatchOperationResult>, String> {
     let mut results = Vec::new();
     for (kind, path) in targets().into_iter().filter(|(k, _)| kinds.contains(k)) {
         let _ = kind;
-        let result = invoke("patch", &path);
+        let result = invoke("patch", &path, allow_local_libraries);
         results.push(PatchOperationResult {
             success: result.is_ok(),
             target_path: path.display().to_string(),
             message: result
-                .map(|_| "Контекстный патч Mach-O применён, подпись проверена".into())
+                .map(|_| {
+                    "Патч применён; подпись пакета проверена, резервная копия сохранена".into()
+                })
                 .unwrap_or_else(|e| e),
             new_status: None,
         });
@@ -107,8 +125,12 @@ pub fn apply(kinds: &[ComponentKind]) -> Result<Vec<PatchOperationResult>, Strin
 pub fn restore() -> Result<(), String> {
     let mut restored = false;
     for (_, path) in targets() {
-        if backup_path(&path).is_file() {
-            invoke("restore", &path)?;
+        if backup_path(&path).is_file()
+            || invoke("status", &path, false)
+                .ok()
+                .is_some_and(|v| v["backup"].as_bool() == Some(true))
+        {
+            invoke("restore", &path, false)?;
             restored = true;
         }
     }
