@@ -180,7 +180,7 @@ jobs:
           sudo apt-get install -y ./artifacts/linux/*.deb
           dpkg-deb --info artifacts/linux/*.deb
           desktop-file-validate /usr/share/applications/ru.everty.multilink.desktop
-          xvfb-run -a dbus-run-session -- bash installer/linux/smoke-session.sh
+          xvfb-run -a -s "-screen 0 1280x850x24" dbus-run-session -- bash installer/linux/smoke-session.sh
       - name: Test Linux code and generated Mihomo configuration
         env:
           MULTILINK_MIHOMO: /usr/lib/everty-multilink/mihomo
