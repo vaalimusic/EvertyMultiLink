@@ -26,8 +26,10 @@ try:
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise AssertionError(f'Window process exited: {process.returncode}; {process.stderr.read().decode(errors="replace")}')
-        windows = subprocess.check_output(['wmctrl', '-l'], text=True)
-        if 'Everty MultiLink' in windows:
+        # An empty Xvfb desktop may not expose _NET_CLIENT_LIST yet.
+        # Wait for the first mapped window instead of failing before it exists.
+        windows = subprocess.run(['wmctrl', '-l'], text=True, capture_output=True)
+        if windows.returncode == 0 and 'Everty MultiLink' in windows.stdout:
             break
         time.sleep(0.25)
     else:

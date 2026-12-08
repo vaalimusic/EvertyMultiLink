@@ -27,3 +27,5 @@ HABR_ARTICLE.md
 *.jks
 *.keystore
 
+
+.DS_Store
