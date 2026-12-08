@@ -11,8 +11,8 @@ android {
         applicationId "ru.everty.multilink"
         minSdk 24
         targetSdk 34
-        versionCode 14
-        versionName "1.2.3"
+        versionCode 15
+        versionName "1.2.5"
 
         testInstrumentationRunner "ru.everty.multilink.NetworkSmokeRunner"
     }
@@ -42,6 +42,11 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv("REQUIRE_RELEASE_SIGNING") == "true" &&
+                    (signingConfigs.release.storeFile == null ||
+                     !System.getenv("KEYSTORE_PASSWORD") || !System.getenv("KEY_ALIAS") || !System.getenv("KEY_PASSWORD"))) {
+                throw new GradleException("Release signing credentials are required for publication")
+            }
             if (signingConfigs.release.storeFile != null) {
                 signingConfig signingConfigs.release
             } else {

@@ -133,7 +133,8 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
             group.as_object_mut().unwrap().remove("strategy");
         }
     }
-    let mut rules = multilink_core::normalize_direct_rules(&settings.rules)?;
+    let mut rules =
+        multilink_core::normalize_direct_rules(&multilink_core::active_rules(settings))?;
     for pr in [
         "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
         "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
@@ -144,7 +145,10 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
         "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
         "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
     ] {
-        if !rules.iter().any(|r| multilink_core::rule_key(r) == multilink_core::rule_key(pr)) {
+        if !rules
+            .iter()
+            .any(|r| multilink_core::rule_key(r) == multilink_core::rule_key(pr))
+        {
             rules.push(pr.to_string());
         }
     }
@@ -353,6 +357,11 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
                 "127.0.0.0/8"
             ]
         });
+        #[cfg(target_os = "linux")]
+        {
+            config["tun"]["auto-redirect"] = json!(true);
+            config["tun"]["dns-mode"] = json!("hijack");
+        }
         config["dns"] = json!({
             "enable": true,
             "ipv6": false,
@@ -441,7 +450,12 @@ impl CoreChild {
     }
     fn kill(&mut self) -> std::io::Result<()> {
         match self {
-            Self::Local(child) => child.kill(),
+            Self::Local(child) => {
+                #[cfg(target_os = "linux")]
+                return multilink_platform::linux::stop_child(child);
+                #[cfg(not(target_os = "linux"))]
+                child.kill()
+            }
             #[cfg(target_os = "macos")]
             Self::Elevated(session) => session.stop_core(),
         }
@@ -490,7 +504,7 @@ impl Engine {
     }
     pub fn start(settings: &Settings) -> Result<Self, String> {
         if settings.tun
-            && !cfg!(target_os = "macos")
+            && cfg!(windows)
             && !multilink_platform::is_elevated()
                 .map_err(|e| format!("Не удалось проверить права Windows: {e}"))?
         {
@@ -506,13 +520,18 @@ impl Engine {
                 binary.display()
             ));
         }
+        #[cfg(target_os = "linux")]
+        if settings.tun {
+            multilink_platform::linux::check_tun_permissions(&binary).map_err(|e| e.to_string())?;
+        }
         if settings.tun && multilink_platform::tun_adapter_up(TUN_DEVICE) {
             return Err(
                 "Адаптер EvertyMultiLink уже активен. Отключите другой экземпляр TUN".into(),
             );
         }
         // Fail if another application owns either port, before writing credentials.
-        let check_proxy_port = !settings.isolate_local_proxy || !settings.tun || settings.system_proxy;
+        let check_proxy_port =
+            !settings.isolate_local_proxy || !settings.tun || settings.system_proxy;
         if check_proxy_port {
             multilink_platform::ensure_loopback_port_free(PORT)
                 .map_err(|_| format!("Локальный порт {PORT} уже занят"))?;
@@ -689,12 +708,27 @@ impl Engine {
         rules: &[String],
         policy: Policy,
     ) -> Result<RoutingChange, String> {
+        let disabled = self.settings.disabled_rules.clone();
+        self.apply_rule_state(rules, &disabled, policy)
+    }
+    pub fn apply_rule_state(
+        &mut self,
+        rules: &[String],
+        disabled: &std::collections::BTreeSet<String>,
+        policy: Policy,
+    ) -> Result<RoutingChange, String> {
         let rules = multilink_core::normalize_direct_rules(rules)?;
-        let old = multilink_core::normalize_direct_rules(&self.settings.rules)?;
+        let old =
+            multilink_core::normalize_direct_rules(&multilink_core::active_rules(&self.settings))?;
+        let active: Vec<_> = rules
+            .iter()
+            .filter(|rule| !disabled.contains(&multilink_core::rule_key(rule)))
+            .cloned()
+            .collect();
         let changed: Vec<_> = old
             .iter()
-            .filter(|r| !rules.contains(r))
-            .chain(rules.iter().filter(|r| !old.contains(r)))
+            .filter(|r| !active.contains(r))
+            .chain(active.iter().filter(|r| !old.contains(r)))
             .cloned()
             .collect();
         let connections = if changed.is_empty() {
@@ -704,6 +738,7 @@ impl Engine {
         };
         let mut candidate = self.settings.clone();
         candidate.rules = rules;
+        candidate.disabled_rules = disabled.clone();
         candidate.policy = policy;
         Self::ensure_rule_data(&candidate)?;
         self.apply_yaml(&config(&candidate, &self.secret)?)?;
@@ -916,7 +951,10 @@ pub fn proxy_isolation_status(settings: &Settings, connected: bool) -> (bool, &'
     } else if !settings.tun {
         (false, "Не активна: требуется режим TUN")
     } else if settings.system_proxy {
-        (false, "Частичная: отключите системный прокси для закрытия порта 17890")
+        (
+            false,
+            "Частичная: отключите системный прокси для закрытия порта 17890",
+        )
     } else if connected {
         (true, "Активна · порт 17890 закрыт, API изолирован")
     } else {
@@ -1200,7 +1238,11 @@ pub fn fetch_subscription_full(url: &str, connected: bool) -> Result<FetchedSubs
     let mut upload_bytes = None;
     let mut download_bytes = None;
     let mut total_bytes = None;
-    for header_name in ["subscription-userinfo", "Subscription-Userinfo", "Subscription-UserInfo"] {
+    for header_name in [
+        "subscription-userinfo",
+        "Subscription-Userinfo",
+        "Subscription-UserInfo",
+    ] {
         if let Some(val) = headers.get(header_name).and_then(|h| h.to_str().ok()) {
             for part in val.split(';') {
                 if let Some((k, v)) = part.trim().split_once('=') {
@@ -1245,6 +1287,29 @@ pub fn fetch_subscription_with_proxy(url: &str, connected: bool) -> Result<Strin
 mod tests {
     use super::*;
     #[test]
+    fn disabled_rules_survive_storage_and_are_omitted_from_core_config() {
+        let mut settings = Settings::default();
+        settings.nodes = multilink_core::parse_subscription(
+            "vless://00000000-0000-4000-8000-000000000001@example.invalid:443#Node",
+        )
+        .unwrap();
+        settings.rules = vec![
+            "DOMAIN-SUFFIX,disabled.invalid,DIRECT".into(),
+            "DOMAIN-SUFFIX,active.invalid,DIRECT".into(),
+        ];
+        settings
+            .disabled_rules
+            .insert(multilink_core::rule_key(&settings.rules[0]));
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.rules.len(), 2);
+        assert_eq!(restored.disabled_rules, settings.disabled_rules);
+        let yaml = config(&restored, "test").unwrap();
+        assert!(!yaml.contains("disabled.invalid"));
+        assert!(yaml.contains("active.invalid"));
+    }
+
+    #[test]
     fn tun_config_is_opt_in_and_accepted_by_installed_mihomo() {
         let mut settings = Settings::default();
         settings.tun = false;
@@ -1261,7 +1326,14 @@ mod tests {
         assert_eq!(tun["tun"]["enable"], true);
         assert_eq!(tun["tun"]["device"], TUN_DEVICE);
         assert_eq!(tun["find-process-mode"], "strict");
-        assert_eq!(tun["tun"]["dns-mode"], "disabled");
+        assert_eq!(
+            tun["tun"]["dns-mode"],
+            if cfg!(target_os = "linux") {
+                "hijack"
+            } else {
+                "disabled"
+            }
+        );
         let configurations = vec![contents];
         if binary().is_file() {
             let dir =
@@ -1301,7 +1373,11 @@ mod tests {
         assert_eq!(c["external-controller"], "127.0.0.1:19090");
         assert_eq!(c["secret"], "secret-test");
         assert_eq!(c["rules"][0], "DOMAIN-SUFFIX,example.org,DIRECT");
-        assert!(c["rules"].as_sequence().unwrap().iter().any(|r| r == "MATCH,MULTILINK"));
+        assert!(c["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|r| r == "MATCH,MULTILINK"));
         assert_eq!(c["proxy-groups"][0]["strategy"], "round-robin");
         s.nodes[0].enabled = false;
         assert!(config(&s, "x").is_err());
@@ -1318,7 +1394,10 @@ mod tests {
         s.isolate_local_proxy = true;
         let c: serde_yaml::Value =
             serde_yaml::from_str(&config(&s, "test-secret").unwrap()).unwrap();
-        assert!(c.get("mixed-port").is_none(), "mixed-port should be removed when isolated in TUN mode");
+        assert!(
+            c.get("mixed-port").is_none(),
+            "mixed-port should be removed when isolated in TUN mode"
+        );
         assert_eq!(c["external-controller"], "127.0.0.1:19090");
         assert_eq!(c["secret"], "test-secret");
         let (effective, desc) = proxy_isolation_status(&s, true);
@@ -1344,7 +1423,11 @@ mod tests {
         let c: serde_yaml::Value =
             serde_yaml::from_str(&config(&settings, "test").unwrap()).unwrap();
         assert_eq!(c["rules"][0], "IP-CIDR,127.0.0.1/32,DIRECT");
-        assert!(c["rules"].as_sequence().unwrap().iter().any(|r| r == "MATCH,MULTILINK"));
+        assert!(c["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|r| r == "MATCH,MULTILINK"));
     }
     #[test]
     fn unavailable_country_routes_use_vpn_pool_and_keep_saved_binding() {
@@ -1502,7 +1585,9 @@ mod tests {
             )
             .unwrap();
             let mut reply = String::new();
-            stream.read_to_string(&mut reply).unwrap();
+            stream
+                .read_to_string(&mut reply)
+                .unwrap_or_else(|e| panic!("fetch {host} failed: {e}; received {reply:?}"));
             reply.split("\r\n\r\n").nth(1).unwrap_or_default().into()
         }
         let target = server(false, "DIRECT");
@@ -1515,8 +1600,9 @@ mod tests {
         ))
         .unwrap();
         let mut engine = Engine::start(&settings).unwrap();
-        assert_eq!(fetch("localhost", target.port, false), "PROXY");
-        assert_eq!(fetch("localhost", target.port, true), "PROXY");
+        // Current production config intentionally routes local networks directly.
+        assert_eq!(fetch("localhost", target.port, false), "DIRECT");
+        assert_eq!(fetch("localhost", target.port, true), "DIRECT");
         let mut held = connect("localhost", target.port);
         held.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
             .unwrap();
@@ -1542,7 +1628,7 @@ mod tests {
         assert_eq!(fetch("localhost", target.port, false), "DIRECT");
         assert_eq!(fetch("localhost", target.port, true), "DIRECT");
         engine.apply_routing(&[], Policy::Balance).unwrap();
-        assert_eq!(fetch("localhost", target.port, true), "PROXY");
+        assert_eq!(fetch("localhost", target.port, true), "DIRECT");
         let ip = multilink_core::direct_rule("127.0.0.1").unwrap();
         engine.apply_routing(&[ip], Policy::Balance).unwrap();
         assert_eq!(
@@ -1668,8 +1754,8 @@ mod tests {
         assert_eq!(fetch("xn--e1afmkfd.xn--p1ai", target.port, true), "DIRECT");
         assert_eq!(
             fetch("route-test.invalid", target.port, true),
-            "PROXY",
-            "unrelated domains remain proxied"
+            "DIRECT",
+            "domains resolved to loopback follow the built-in LAN bypass"
         );
         let germany = server(true, "GERMANY");
         settings.nodes.push(
@@ -1716,6 +1802,26 @@ mod tests {
             "GERMANY",
             "individual rules take priority over country-wide rules"
         );
+        // A disabled rule stays stored while loopback uses the built-in direct route.
+        // Use an IP here: a hot reload intentionally restores production DNS,
+        // so a synthetic domain must not be sent to a public resolver on DIRECT.
+        let previous = engine.settings.rules.clone();
+        let rules = vec!["IP-CIDR,127.0.0.1/32,COUNTRY-DE".to_owned()];
+        engine
+            .apply_rule_state(&rules, &Default::default(), Policy::Balance)
+            .unwrap();
+        assert_eq!(fetch("127.0.0.1", target.port, true), "GERMANY");
+        let disabled = [multilink_core::rule_key(&rules[0])].into_iter().collect();
+        engine
+            .apply_rule_state(&rules, &disabled, Policy::Balance)
+            .unwrap();
+        assert_eq!(engine.settings.rules, rules);
+        assert_eq!(fetch("127.0.0.1", target.port, true), "DIRECT");
+        engine
+            .apply_rule_state(&rules, &Default::default(), Policy::Balance)
+            .unwrap();
+        assert_eq!(fetch("127.0.0.1", target.port, true), "GERMANY");
+        engine.apply_routing(&previous, Policy::Balance).unwrap();
         // Rejected configuration must leave the active route intact.
         assert!(engine.apply_yaml("proxies: [invalid").is_err());
         assert_eq!(fetch("ozon.com", target.port, true), "GERMANY");

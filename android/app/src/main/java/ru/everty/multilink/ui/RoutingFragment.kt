@@ -73,7 +73,7 @@ class RoutingFragment : Fragment() {
         binding.cardPerApp.onFocusChangeListener = cardFocusListener
         binding.cardProxyIsolation.onFocusChangeListener = cardFocusListener
         binding.cardAutoUpdateSub.onFocusChangeListener = cardFocusListener
-        binding.cardBoostyDonate.onFocusChangeListener = cardFocusListener
+        binding.cardCloudTipsDonate.onFocusChangeListener = cardFocusListener
         binding.cardAppUpdate.onFocusChangeListener = cardFocusListener
         binding.cardOpenSourceLink.onFocusChangeListener = cardFocusListener
         binding.cardGithubLink.onFocusChangeListener = cardFocusListener
@@ -138,7 +138,7 @@ class RoutingFragment : Fragment() {
             settings.isAutoUpdateOnStartEnabled = isChecked
         }
 
-        // Cute pulsating heart animation for Boosty
+        // Cute pulsating heart animation for CloudTips
         val pulseAnim = android.view.animation.ScaleAnimation(
             1.0f, 1.22f, 1.0f, 1.22f,
             android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f,
@@ -149,10 +149,10 @@ class RoutingFragment : Fragment() {
             repeatCount = android.view.animation.Animation.INFINITE
             interpolator = android.view.animation.AccelerateDecelerateInterpolator()
         }
-        binding.ivBoostyHeart.startAnimation(pulseAnim)
+        binding.ivCloudTipsHeart.startAnimation(pulseAnim)
 
-        binding.cardBoostyDonate.setOnClickListener {
-            openUrl("https://boosty.to/vaali/donate")
+        binding.cardCloudTipsDonate.setOnClickListener {
+            openUrl("https://pay.cloudtips.ru/p/8f8f4a60")
         }
 
         binding.cardOpenSourceLink.setOnClickListener {

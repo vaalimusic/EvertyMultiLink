@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Everty MultiLink
+Comment=VPN client and traffic routing
+Comment[ru]=VPN-клиент и маршрутизация трафика
+Exec=/usr/bin/everty-multilink
+Icon=ru.everty.multilink
+Terminal=false
+Categories=Network;Security;
+StartupWMClass=multilink-app

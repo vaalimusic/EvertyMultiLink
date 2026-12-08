@@ -22,6 +22,10 @@ pub fn register(renderer: &mut Rgba8Renderer) {
         (19,"M4 3v18h17 M8 16v-4 M13 16V8 M18 16V4"),
         (20,"M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h5"),
         (21,"M4 4h5v5H4z M15 4h5v5h-5z M4 15h5v5H4z M14 14h2v2h-2z M18 14h2v2h-2z M14 18h2v2h-2z M18 18h2v2h-2z"),
+        (22,"M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15 M16 16l5 5"),
+        (23,"M6 6l12 12 M18 6L6 18"),
+        (24,"M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M2 12h20 M12 2c-5 5-5 15 0 20 M12 2c5 5 5 15 0 20"),
+        (25,"M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3z"),
     ] {
         let svg=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="-1 -1 26 26"><path d="{path}" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#);
         renderer.register_svg_icon(IconId(id),&svg).expect("Application SVG icon");

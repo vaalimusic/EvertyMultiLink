@@ -163,8 +163,8 @@ impl Node {
                     .and_then(Value::as_mapping)
                 {
                     if let Some(path) = ws.get(Value::from("path")).and_then(Value::as_str) {
-                        let encoded_path =
-                            url::form_urlencoded::byte_serialize(path.as_bytes()).collect::<String>();
+                        let encoded_path = url::form_urlencoded::byte_serialize(path.as_bytes())
+                            .collect::<String>();
                         query.push(format!("path={encoded_path}"));
                     }
                 }
@@ -174,8 +174,8 @@ impl Node {
                     .and_then(Value::as_mapping)
                 {
                     if let Some(path) = xh.get(Value::from("path")).and_then(Value::as_str) {
-                        let encoded_path =
-                            url::form_urlencoded::byte_serialize(path.as_bytes()).collect::<String>();
+                        let encoded_path = url::form_urlencoded::byte_serialize(path.as_bytes())
+                            .collect::<String>();
                         query.push(format!("path={encoded_path}"));
                     }
                 }
@@ -211,15 +211,24 @@ impl Node {
                 } else {
                     format!("?{}", query.join("&"))
                 };
-                Some(format!("hysteria2://{password}@{server}:{port}{q}#{encoded_name}"))
+                Some(format!(
+                    "hysteria2://{password}@{server}:{port}{q}#{encoded_name}"
+                ))
             }
             "trojan" => {
-                let password = self.proxy.get(Value::from("password")).and_then(Value::as_str)?;
+                let password = self
+                    .proxy
+                    .get(Value::from("password"))
+                    .and_then(Value::as_str)?;
                 let mut query = Vec::new();
                 if let Some(sni) = self.proxy.get(Value::from("sni")).and_then(Value::as_str) {
                     query.push(format!("sni={sni}"));
                 }
-                if let Some(net) = self.proxy.get(Value::from("network")).and_then(Value::as_str) {
+                if let Some(net) = self
+                    .proxy
+                    .get(Value::from("network"))
+                    .and_then(Value::as_str)
+                {
                     query.push(format!("type={net}"));
                 }
                 let q = if query.is_empty() {
@@ -227,16 +236,27 @@ impl Node {
                 } else {
                     format!("?{}", query.join("&"))
                 };
-                Some(format!("trojan://{password}@{server}:{port}{q}#{encoded_name}"))
+                Some(format!(
+                    "trojan://{password}@{server}:{port}{q}#{encoded_name}"
+                ))
             }
             "ss" => {
-                let cipher = self.proxy.get(Value::from("cipher")).and_then(Value::as_str)?;
-                let password = self.proxy.get(Value::from("password")).and_then(Value::as_str)?;
+                let cipher = self
+                    .proxy
+                    .get(Value::from("cipher"))
+                    .and_then(Value::as_str)?;
+                let password = self
+                    .proxy
+                    .get(Value::from("password"))
+                    .and_then(Value::as_str)?;
                 let user_info = general_purpose::STANDARD.encode(format!("{cipher}:{password}"));
                 Some(format!("ss://{user_info}@{server}:{port}#{encoded_name}"))
             }
             "vmess" => {
-                let uuid = self.proxy.get(Value::from("uuid")).and_then(Value::as_str)?;
+                let uuid = self
+                    .proxy
+                    .get(Value::from("uuid"))
+                    .and_then(Value::as_str)?;
                 let net = self
                     .proxy
                     .get(Value::from("network"))
@@ -324,7 +344,11 @@ pub struct Settings {
     pub tun: bool,
     #[serde(default)]
     pub macos_network_migrated: bool,
+    #[serde(default)]
+    pub linux_network_migrated: bool,
     pub rules: Vec<String>,
+    #[serde(default)]
+    pub disabled_rules: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub rule_notes: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -424,12 +448,14 @@ impl Default for Settings {
             system_proxy: default_system_proxy(),
             tun: false,
             macos_network_migrated: false,
+            linux_network_migrated: false,
             rules: Vec::new(),
+            disabled_rules: Default::default(),
             rule_notes: Default::default(),
             rule_groups: Vec::new(),
             nodes: Vec::new(),
             imports: 0,
-            rank_servers: false,
+            rank_servers: true,
             subscriptions: Vec::new(),
             ru_defaults_initialized: false,
             smart_tolerance: default_smart_tolerance(),
@@ -543,6 +569,16 @@ impl RoutingConfig {
     }
 }
 
+/// Rules stay in the library while disabled; only active rules reach Mihomo.
+pub fn active_rules(settings: &Settings) -> Vec<String> {
+    settings
+        .rules
+        .iter()
+        .filter(|rule| !settings.disabled_rules.contains(&rule_key(rule)))
+        .cloned()
+        .collect()
+}
+
 /// Parse the entire payload before committing anything. Unknown URI parameters
 /// are errors, rather than silently changing transport or security semantics.
 pub fn parse_subscription(input: &str) -> Result<Vec<Node>, String> {
@@ -636,7 +672,10 @@ pub fn parse_subscription(input: &str) -> Result<Vec<Node>, String> {
             }
         }
     }
-    Err("Ожидается URI узла (VLESS/Hysteria2/Trojan/SS/VMess), Base64-список или Mihomo YAML".into())
+    Err(
+        "Ожидается URI узла (VLESS/Hysteria2/Trojan/SS/VMess), Base64-список или Mihomo YAML"
+            .into(),
+    )
 }
 
 pub fn is_node_uri(input: &str) -> bool {
@@ -702,11 +741,12 @@ fn parse_vless_uri(input: &str) -> Result<Node, String> {
         return Err("Порт не может быть нулевым".into());
     }
     let mut params = std::collections::HashMap::new();
-    if uri
-        .query_pairs()
-        .any(|(key, value)| key == "type" && !["", "tcp", "ws", "grpc", "xhttp", "h2", "http"].contains(&value.as_ref()))
-    {
-        return Err("Поддерживаются TCP, WebSocket, gRPC, XHTTP и H2; транспорт узла несовместим".into());
+    if uri.query_pairs().any(|(key, value)| {
+        key == "type" && !["", "tcp", "ws", "grpc", "xhttp", "h2", "http"].contains(&value.as_ref())
+    }) {
+        return Err(
+            "Поддерживаются TCP, WebSocket, gRPC, XHTTP и H2; транспорт узла несовместим".into(),
+        );
     }
     for (key, value) in uri.query_pairs() {
         if key == "fm" {
@@ -867,7 +907,11 @@ fn parse_vless_uri(input: &str) -> Result<Node, String> {
                 },
             );
             if !get("host").is_empty() {
-                put(&mut opts, "host", Value::Sequence(vec![Value::from(get("host"))]));
+                put(
+                    &mut opts,
+                    "host",
+                    Value::Sequence(vec![Value::from(get("host"))]),
+                );
             }
             put(&mut p, "h2-opts", Value::Mapping(opts));
         }
@@ -1043,7 +1087,9 @@ fn parse_ss(input: &str) -> Result<Node, String> {
         (decoded_user, hp.to_string())
     } else {
         let decoded = decode_base64_str(body).ok_or("Некорректная ссылка Shadowsocks")?;
-        let (u, hp) = decoded.split_once('@').ok_or("Некорректная ссылка Shadowsocks")?;
+        let (u, hp) = decoded
+            .split_once('@')
+            .ok_or("Некорректная ссылка Shadowsocks")?;
         (u.to_string(), hp.to_string())
     };
     let (cipher, password) = user_info
@@ -1141,11 +1187,7 @@ fn parse_vmess(input: &str) -> Result<Node, String> {
         "ws" => {
             put(&mut p, "network", "ws");
             let mut opts = Mapping::new();
-            put(
-                &mut opts,
-                "path",
-                if path.is_empty() { "/" } else { path },
-            );
+            put(&mut opts, "path", if path.is_empty() { "/" } else { path });
             let h = v.get("host").and_then(|x| x.as_str()).unwrap_or("");
             if !h.is_empty() {
                 let mut headers = Mapping::new();
@@ -1457,7 +1499,7 @@ pub fn normalize_direct_rules(rules: &[String]) -> Result<Vec<String>, String> {
         }
         if parts[0] == "PROCESS-NAME" {
             let process = parts[1];
-            let mac_name = cfg!(target_os = "macos");
+            let mac_name = cfg!(unix);
             if process.is_empty()
                 || process.len() > 128
                 || (mac_name
@@ -1466,18 +1508,24 @@ pub fn normalize_direct_rules(rules: &[String]) -> Result<Vec<String>, String> {
                         .any(|c| c.is_control() || matches!(c, '/' | '\\' | ',' | '*')))
                 || (!mac_name
                     && (!process.to_ascii_lowercase().ends_with(".exe")
-                        || process
-                            .chars()
-                            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ',' | '*' | '<' | '>' | ':' | '"' | '|' | '?'))))
+                        || process.chars().any(|c| {
+                            c.is_control()
+                                || matches!(
+                                    c,
+                                    '/' | '\\' | ',' | '*' | '<' | '>' | ':' | '"' | '|' | '?'
+                                )
+                        })))
             {
                 return Err(if mac_name {
-                    "Укажите имя процесса, например Safari, или полный путь к приложению"
+                    "Укажите имя процесса или полный путь к приложению"
                 } else {
                     "Укажите имя приложения в формате program.exe"
                 }
                 .into());
             }
-            let process = if mac_name && !process.to_ascii_lowercase().ends_with(".exe") {
+            let process = if cfg!(target_os = "linux")
+                || (mac_name && !process.to_ascii_lowercase().ends_with(".exe"))
+            {
                 process.to_owned()
             } else {
                 process.to_ascii_lowercase()
@@ -1585,7 +1633,9 @@ pub fn process_rule_matches(rule: &str, process: &str, path: &str) -> bool {
     let kind = parts.next().unwrap_or_default();
     let value = parts.next().unwrap_or_default();
     match kind {
+        "PROCESS-NAME" if cfg!(target_os = "linux") => value == process,
         "PROCESS-NAME" => value.eq_ignore_ascii_case(process),
+        "PROCESS-PATH" if cfg!(target_os = "linux") => value == path,
         "PROCESS-PATH" => value.eq_ignore_ascii_case(path),
         "PROCESS-PATH-WILDCARD" => value
             .strip_suffix('*')
@@ -1996,6 +2046,17 @@ mod tests {
         assert!(parse_subscription(&format!("{URI}\nvless://broken")).is_err());
         assert!(parse_subscription(&URI.replace("type=ws", "type=invalid_proto")).is_err());
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_process_rules_preserve_case_and_absolute_paths() {
+        let rules =
+            rules_from_input("firefox; Firefox.exe; /opt/My App/client", true, "DIRECT").unwrap();
+        assert!(rules.contains(&"PROCESS-NAME,firefox,DIRECT".into()));
+        assert!(rules.contains(&"PROCESS-NAME,Firefox.exe,DIRECT".into()));
+        assert!(rules.contains(&"PROCESS-PATH,/opt/My App/client,DIRECT".into()));
+        assert!(rules_from_input("../firefox", true, "DIRECT").is_err());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_process_rules_support_names_and_bundle_executable_paths() {
@@ -2029,6 +2090,7 @@ mod tests {
         ));
         assert_eq!(normalize_direct_rules(&[rule.clone()]).unwrap(), vec![rule]);
     }
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn windows_process_rules_support_names_with_spaces_and_symbols() {
         let rules = rules_from_input(
@@ -2196,32 +2258,109 @@ mod tests {
         let hy2 = "hysteria2://pass123@hy2.example.com:27015?sni=hy2.example.com&obfs=salamander&obfs-password=secret#DE-Hy2";
         let node = parse_uri(hy2).unwrap();
         assert_eq!(node.name, "DE-Hy2");
-        assert_eq!(node.proxy.get(Value::from("type")).unwrap().as_str().unwrap(), "hysteria2");
-        assert_eq!(node.proxy.get(Value::from("password")).unwrap().as_str().unwrap(), "pass123");
-        assert_eq!(node.proxy.get(Value::from("obfs")).unwrap().as_str().unwrap(), "salamander");
+        assert_eq!(
+            node.proxy
+                .get(Value::from("type"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "hysteria2"
+        );
+        assert_eq!(
+            node.proxy
+                .get(Value::from("password"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "pass123"
+        );
+        assert_eq!(
+            node.proxy
+                .get(Value::from("obfs"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "salamander"
+        );
 
         let trojan = "trojan://password456@trojan.example.com:443?sni=trojan.example.com&type=ws&path=%2Fws#NL-Trojan";
         let node2 = parse_uri(trojan).unwrap();
         assert_eq!(node2.name, "NL-Trojan");
-        assert_eq!(node2.proxy.get(Value::from("type")).unwrap().as_str().unwrap(), "trojan");
-        assert_eq!(node2.proxy.get(Value::from("network")).unwrap().as_str().unwrap(), "ws");
+        assert_eq!(
+            node2
+                .proxy
+                .get(Value::from("type"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "trojan"
+        );
+        assert_eq!(
+            node2
+                .proxy
+                .get(Value::from("network"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "ws"
+        );
 
         let ss = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@ss.example.com:8388#US-SS";
         let node3 = parse_uri(ss).unwrap();
         assert_eq!(node3.name, "US-SS");
-        assert_eq!(node3.proxy.get(Value::from("type")).unwrap().as_str().unwrap(), "ss");
-        assert_eq!(node3.proxy.get(Value::from("cipher")).unwrap().as_str().unwrap(), "aes-256-gcm");
+        assert_eq!(
+            node3
+                .proxy
+                .get(Value::from("type"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "ss"
+        );
+        assert_eq!(
+            node3
+                .proxy
+                .get(Value::from("cipher"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "aes-256-gcm"
+        );
 
         let vmess_json = r#"{"v":"2","ps":"SE-VMess","add":"vmess.example.com","port":443,"id":"00000000-0000-4000-8000-000000000001","aid":0,"net":"ws","path":"/vmess","tls":"tls","sni":"vmess.example.com"}"#;
         let vmess = format!("vmess://{}", general_purpose::STANDARD.encode(vmess_json));
         let node4 = parse_uri(&vmess).unwrap();
         assert_eq!(node4.name, "SE-VMess");
-        assert_eq!(node4.proxy.get(Value::from("type")).unwrap().as_str().unwrap(), "vmess");
-        assert_eq!(node4.proxy.get(Value::from("network")).unwrap().as_str().unwrap(), "ws");
+        assert_eq!(
+            node4
+                .proxy
+                .get(Value::from("type"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "vmess"
+        );
+        assert_eq!(
+            node4
+                .proxy
+                .get(Value::from("network"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "ws"
+        );
 
         let xhttp = "vless://00000000-0000-4000-8000-000000000001@xhttp.example.com:443?type=xhttp&mode=auto&path=/xh&security=reality&pbk=x25519pbk&sid=abcd#FI-XHTTP";
         let node5 = parse_uri(xhttp).unwrap();
         assert_eq!(node5.name, "FI-XHTTP");
-        assert_eq!(node5.proxy.get(Value::from("network")).unwrap().as_str().unwrap(), "xhttp");
+        assert_eq!(
+            node5
+                .proxy
+                .get(Value::from("network"))
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "xhttp"
+        );
     }
 }

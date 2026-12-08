@@ -1,13 +1,13 @@
 use super::*;
 
-const BG: Color = Color::rgba(13, 17, 23, 255);
-const SIDE: Color = Color::rgba(16, 21, 28, 255);
-const PANEL: Color = Color::rgba(22, 28, 36, 255);
-const LINE: Color = Color::rgba(39, 47, 59, 255);
-const TEXT: Color = Color::rgba(235, 241, 247, 255);
-const MUTED: Color = Color::rgba(131, 145, 162, 255);
-const ACCENT: Color = Color::rgba(111, 230, 180, 255);
-const SOFT: Color = Color::rgba(28, 52, 45, 255);
+const BG: Color = Color::rgba(11, 15, 21, 255);
+const SIDE: Color = Color::rgba(15, 20, 28, 255);
+const PANEL: Color = Color::rgba(21, 28, 37, 255);
+const LINE: Color = Color::rgba(40, 51, 65, 255);
+const TEXT: Color = Color::rgba(239, 244, 250, 255);
+const MUTED: Color = Color::rgba(146, 160, 179, 255);
+const ACCENT: Color = Color::rgba(107, 225, 184, 255);
+const SOFT: Color = Color::rgba(24, 48, 42, 255);
 const DANGER: Color = Color::rgba(240, 80, 80, 255);
 const WARNING: Color = Color::rgba(240, 180, 0, 255);
 
@@ -19,8 +19,15 @@ pub(super) struct InputView {
     value: String,
     layout: Option<Arc<TextLayout>>,
     start: usize,
+    plain: bool,
 }
 impl InputView {
+    pub fn search() -> Self {
+        Self {
+            plain: true,
+            ..Self::default()
+        }
+    }
     pub fn index_at(&self, x: f64) -> usize {
         self.start
             + self
@@ -69,19 +76,21 @@ impl InputView {
         let inner = rect.size.width.0 - 28.0;
         *scroll = (*scroll).clamp((caret - inner + 2.0).max(0.0), caret.max(0.0));
         *scroll = (*scroll).min((layout.metrics.size.width.0 - inner + 4.0).max(0.0));
-        c.b.fill_rect(rect, BG, 8.0);
-        c.b.stroke_rect(
-            rect,
-            if focused {
-                ACCENT
-            } else if hovered {
-                MUTED
-            } else {
-                LINE
-            },
-            if focused { 1.5 } else { 1.0 },
-            8.0,
-        );
+        if !self.plain {
+            c.b.fill_rect(rect, BG, 8.0);
+            c.b.stroke_rect(
+                rect,
+                if focused {
+                    ACCENT
+                } else if hovered {
+                    MUTED
+                } else {
+                    LINE
+                },
+                if focused { 1.5 } else { 1.0 },
+                8.0,
+            );
+        }
         c.b.push_clip(rect.inset(Insets::all(2.0)));
         let left = rect.left() + 14.0;
         let top = rect.top() + (rect.size.height.0 - 20.0) / 2.0;
@@ -144,15 +153,41 @@ impl Canvas<'_> {
         }
     }
     fn icon_button(&mut self, x: f64, y: f64, icon: u32, action: Action, hint: &str) {
-        self.button(x, y, 38.0, "", action, false);
+        self.button(x, y, 40.0, "", action, false);
         self.b.icon(
             IconId(icon),
-            LogicalRect::from_xywh(x + 9.0, y + 9.0, 20.0, 20.0),
+            LogicalRect::from_xywh(x + 10.0, y + 10.0, 20.0, 20.0),
             if self.busy { MUTED } else { TEXT },
         );
         if self.hover == Some(action) {
-            self.tooltip = Some((LogicalRect::from_xywh(x, y, 38.0, 38.0), hint.into()));
+            self.tooltip = Some((LogicalRect::from_xywh(x, y, 40.0, 40.0), hint.into()));
         }
+    }
+    fn icon_label_button(
+        &mut self,
+        x: f64,
+        y: f64,
+        width: f64,
+        icon: u32,
+        label: &str,
+        action: Action,
+        primary: bool,
+    ) {
+        self.button(x, y, width, "", action, primary);
+        let enabled = self.hits.last().is_some_and(|(_, a)| *a == action);
+        let color = if !enabled {
+            MUTED
+        } else if primary {
+            BG
+        } else {
+            TEXT
+        };
+        self.b.icon(
+            IconId(icon),
+            LogicalRect::from_xywh(x + 14.0, y + 11.0, 18.0, 18.0),
+            color,
+        );
+        self.fitted_text(x + 42.0, y + 10.0, width - 54.0, label, 13.0, color, true);
     }
     fn toggle(&mut self, x: f64, y: f64, on: bool, action: Action) {
         self.button(x, y, 54.0, "", action, false);
@@ -216,8 +251,13 @@ impl Canvas<'_> {
     }
     fn card(&mut self, x: f64, y: f64, w: f64, h: f64) {
         let rect = LogicalRect::from_xywh(x, y, w, h);
-        self.b.fill_rect(rect, PANEL, 12.0);
-        self.b.stroke_rect(rect, LINE, 1.0, 12.0);
+        self.b.fill_rect(
+            LogicalRect::from_xywh(x, y + 3.0, w, h),
+            Color::rgba(0, 0, 0, 24),
+            16.0,
+        );
+        self.b.fill_rect(rect, PANEL, 16.0);
+        self.b.stroke_rect(rect, LINE.with_opacity(0.8), 1.0, 16.0);
     }
     fn text(&mut self, x: f64, y: f64, value: &str, size: f64, color: Color, bold: bool) {
         let translated = i18n::tr(self.language, value);
@@ -226,7 +266,16 @@ impl Canvas<'_> {
     }
     fn raw_text(&mut self, x: f64, y: f64, value: &str, size: f64, color: Color, bold: bool) {
         let style = TextStyle {
-            family: FontFamily::Named("Segoe UI".into()),
+            family: FontFamily::Named(
+                if cfg!(target_os = "macos") {
+                    "Helvetica Neue"
+                } else if cfg!(target_os = "linux") {
+                    "DejaVu Sans"
+                } else {
+                    "Segoe UI"
+                }
+                .into(),
+            ),
             weight: if bold {
                 FontWeight::Semibold
             } else {
@@ -253,7 +302,16 @@ impl Canvas<'_> {
         let translated = i18n::tr(self.language, value);
         let value = translated.as_ref();
         let style = TextStyle {
-            family: FontFamily::Named("Segoe UI".into()),
+            family: FontFamily::Named(
+                if cfg!(target_os = "macos") {
+                    "Helvetica Neue"
+                } else if cfg!(target_os = "linux") {
+                    "DejaVu Sans"
+                } else {
+                    "Segoe UI"
+                }
+                .into(),
+            ),
             weight: FontWeight::Regular,
             font_size: LogicalPx(size),
             line_height: LogicalPx(size * 1.4),
@@ -269,16 +327,57 @@ impl Canvas<'_> {
             false,
         );
     }
+    fn fitted_text(
+        &mut self,
+        x: f64,
+        y: f64,
+        width: f64,
+        label: &str,
+        size: f64,
+        color: Color,
+        bold: bool,
+    ) {
+        let translated = i18n::tr(self.language, label).into_owned();
+        let limit = width.max(0.0);
+        let value = if self.text_width(&translated, size, bold) <= limit {
+            translated
+        } else {
+            let boundaries: Vec<_> = translated
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(translated.len()))
+                .collect();
+            let (mut low, mut high) = (0, boundaries.len() - 1);
+            while low < high {
+                let mid = (low + high + 1) / 2;
+                if self.text_width(&format!("{}…", &translated[..boundaries[mid]]), size, bold)
+                    <= limit
+                {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            format!("{}…", &translated[..boundaries[low]])
+        };
+        self.b
+            .push_clip(LogicalRect::from_xywh(x, y, width.max(0.0), size * 1.5));
+        self.raw_text(x, y, &value, size, color, bold);
+        let _ = self.b.pop_clip();
+    }
     fn button(&mut self, x: f64, y: f64, w: f64, label: &str, action: Action, primary: bool) {
-        let r = LogicalRect::from_xywh(x, y, w, 38.0);
+        let r = LogicalRect::from_xywh(x, y, w, 40.0);
         let enabled = match action {
+            Action::FocusSearch | Action::ClearSearch => true,
             Action::Nav(_)
             | Action::Language
             | Action::SelectLanguage(_)
             | Action::HelpSection(_) => true,
-            Action::OpenAboutSite | Action::OpenGitHub | Action::OpenDonate | Action::OpenTelegram | Action::CopyProxy => {
-                true
-            }
+            Action::OpenAboutSite
+            | Action::OpenGitHub
+            | Action::OpenDonate
+            | Action::OpenTelegram
+            | Action::CopyProxy => true,
             Action::ShareNode(_) | Action::ShareSubscription(_) => true,
             Action::OpenLanSync | Action::CopyQrContent => !self.busy,
             Action::ToggleLanGateway => !self.locked,
@@ -303,6 +402,7 @@ impl Canvas<'_> {
             | Action::Close
             | Action::Paste
             | Action::ChooseApplication
+            | Action::ManualProcess
             | Action::Submit => !self.busy,
             Action::SelectRuleTarget(_) | Action::TargetPage(_) => !self.busy,
             Action::RefreshSubscription(_) => !self.busy,
@@ -313,6 +413,8 @@ impl Canvas<'_> {
             | Action::AddProcessRule
             | Action::AddAntigravity
             | Action::RuleField(_)
+            | Action::RuleDetails(_)
+            | Action::ToggleRule(_)
             | Action::DeleteRule(_)
             | Action::EditRule(_)
             | Action::RuleNote
@@ -339,10 +441,20 @@ impl Canvas<'_> {
         };
         let hovered = enabled && self.hover == Some(action);
         let pressed = hovered && self.pressed == Some(action);
+        let selection = matches!(
+            action,
+            Action::ShowAntigravityPatches(_)
+                | Action::SelectLanguage(_)
+                | Action::TogglePatchComponent(_)
+        );
         let base = if primary {
-            ACCENT
+            if selection {
+                SOFT
+            } else {
+                ACCENT
+            }
         } else {
-            Color::rgba(32, 40, 50, 255)
+            Color::rgba(29, 39, 51, 255)
         };
         let color = if !enabled {
             base.mix(PANEL, 0.65)
@@ -353,27 +465,46 @@ impl Canvas<'_> {
         } else {
             base
         };
-        self.b.fill_rect(r, color, 7.0);
-        if hovered {
+        let switch = matches!(
+            action,
+            Action::ToggleSystemProxy
+                | Action::ToggleTun
+                | Action::ToggleAutostart
+                | Action::ToggleAutoconnect
+                | Action::ToggleRulesOnly
+                | Action::ToggleIsolateLocalProxy
+                | Action::ToggleLanGateway
+        );
+        if !switch {
+            self.b.fill_rect(r, color, 10.0);
             self.b.stroke_rect(
                 r,
                 if primary {
-                    ACCENT
+                    ACCENT.with_opacity(0.3)
+                } else if hovered {
+                    MUTED.with_opacity(0.55)
                 } else {
-                    MUTED.with_opacity(0.6)
+                    LINE.with_opacity(0.7)
                 },
                 1.0,
-                7.0,
+                10.0,
             );
         }
-        self.b.push_clip(r.inset(Insets::all(3.0)));
-        self.text(
-            x + 14.0,
-            y + 8.0 + if pressed { 1.0 } else { 0.0 },
-            label,
-            14.0,
+        let translated = i18n::tr(self.language, label).into_owned();
+        let size = 13.0;
+        let text_width = self
+            .text_width(&translated, size, true)
+            .min((w - 24.0).max(0.0));
+        self.fitted_text(
+            x + (w - text_width) / 2.0,
+            y + 10.0 + if pressed { 1.0 } else { 0.0 },
+            text_width,
+            &translated,
+            size,
             if !enabled {
                 MUTED
+            } else if primary && selection {
+                ACCENT
             } else if primary {
                 BG
             } else {
@@ -381,7 +512,6 @@ impl Canvas<'_> {
             },
             true,
         );
-        let _ = self.b.pop_clip();
         if enabled {
             self.hits.push((r, action));
         } else {
@@ -390,8 +520,21 @@ impl Canvas<'_> {
         }
     }
     fn text_width(&mut self, value: &str, size: f64, bold: bool) -> f64 {
+        let key = (value.to_owned(), size.to_bits(), bold);
+        if let Some(layout) = self.cache.0.get(&key) {
+            return layout.metrics.size.width.0;
+        }
         let style = TextStyle {
-            family: FontFamily::Named("Segoe UI".into()),
+            family: FontFamily::Named(
+                if cfg!(target_os = "macos") {
+                    "Helvetica Neue"
+                } else if cfg!(target_os = "linux") {
+                    "DejaVu Sans"
+                } else {
+                    "Segoe UI"
+                }
+                .into(),
+            ),
             weight: if bold {
                 FontWeight::Semibold
             } else {
@@ -401,8 +544,15 @@ impl Canvas<'_> {
             line_height: LogicalPx(size * 1.4),
             ..TextStyle::default()
         };
-        self.text.shape(value, &style, None).metrics.size.width.0
+        let layout = Arc::new(self.text.shape(value, &style, None));
+        let width = layout.metrics.size.width.0;
+        if self.cache.0.len() >= 512 {
+            self.cache.0.clear();
+        }
+        self.cache.0.insert(key, layout);
+        width
     }
+
     fn badge_sized(&mut self, x: f64, y: f64, label: &str, active: bool, width: f64) {
         self.rect(
             x,
@@ -428,7 +578,13 @@ impl Canvas<'_> {
     fn badge(&mut self, x: f64, y: f64, label: &str, active: bool) {
         self.badge_sized(x, y, label, active, if active { 110.0 } else { 116.0 });
     }
-    fn draw_availability_bars(&mut self, x: f64, y: f64, node: &multilink_core::Node, connected: bool) {
+    fn draw_availability_bars(
+        &mut self,
+        x: f64,
+        y: f64,
+        node: &multilink_core::Node,
+        connected: bool,
+    ) {
         let bar_count = 6;
         let bar_w = 3.5;
         let bar_gap = 2.0;
@@ -533,6 +689,16 @@ fn draw_qr(c: &mut Canvas<'_>, x: f64, y: f64, size: f64, data: &str) {
 impl App {
     pub(super) fn paint(&mut self, w: f64, h: f64) -> PaintList {
         let language = self.language();
+        self.search_input_rect = None;
+        let server_query = self.search_edits[0].text().to_owned();
+        let rule_query = self.search_edits[1].text().to_owned();
+        let server_matches = self
+            .settings
+            .nodes
+            .iter()
+            .filter(|n| search::node_matches(n, &server_query))
+            .count();
+        let mut rule_total = 0;
         let route_rows: Vec<_> = if self.page == Page::Routing {
             let hidden: std::collections::HashSet<_> = self
                 .settings
@@ -545,17 +711,43 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter(|(_, rule)| !hidden.contains(&multilink_core::rule_key(rule)))
+                .inspect(|_| rule_total += 1)
+                .filter(|(_, rule)| search::rule_matches(&self.settings, rule, &rule_query))
                 .collect()
         } else {
             Vec::new()
         };
+        #[cfg(target_os = "macos")]
+        let app_badges: std::collections::HashMap<String, macos::ApplicationBadge> = {
+            let mut candidates: Vec<&str> = route_rows
+                .iter()
+                .skip(self.offset)
+                .take(12)
+                .filter_map(|(_, r)| r.split(',').nth(1))
+                .collect();
+            candidates.push(self.edit.text().trim());
+            let cache = &mut self.application_badges;
+            candidates
+                .into_iter()
+                .filter_map(|value| {
+                    macos::badge_for_rule(value, cache).map(|badge| (value.to_owned(), badge))
+                })
+                .collect()
+        };
         let count = match self.page {
-            Page::Servers | Page::Dashboard => self.settings.nodes.len(),
-            Page::Routing => route_rows.len(),
+            Page::Servers => server_matches,
+            Page::Dashboard => self.settings.nodes.len(),
+            Page::Routing => {
+                if self.show_antigravity_patches {
+                    0
+                } else {
+                    route_rows.len()
+                }
+            }
             Page::Subscriptions => self.settings.subscriptions.len(),
             Page::Help => help::COUNT,
             Page::Settings => {
-                let total_content_height: f64 = 1010.0;
+                let total_content_height: f64 = 1208.0;
                 let step: f64 = 35.0;
                 (total_content_height / step).ceil() as usize
             }
@@ -564,15 +756,15 @@ impl App {
         let (bar_x, top, height, visible) = match self.page {
             Page::Servers => (
                 w - 48.0,
-                265.0,
-                (h - 368.0).max(40.0),
-                ((h - 357.0) / 59.0).floor().max(1.0) as usize,
+                300.0,
+                (h - 403.0).max(40.0),
+                ((h - 392.0) / 59.0).floor().max(1.0) as usize,
             ),
             Page::Routing => (
                 w - 48.0,
-                354.0,
-                (h - 460.0).max(40.0),
-                ((h - 458.0) / 58.0).floor().max(1.0) as usize,
+                432.0,
+                (h - 542.0).max(40.0),
+                ((h - 538.0) / 60.0).floor().max(1.0) as usize,
             ),
             Page::Subscriptions => (
                 w - 48.0,
@@ -780,6 +972,7 @@ impl App {
         }
         c.rect(0.0, 0.0, w, h, BG, 0.0);
         c.rect(0.0, 0.0, 226.0, h, SIDE, 0.0);
+        c.rect(225.0, 0.0, 1.0, h, LINE.with_opacity(0.45), 0.0);
         c.b.image(
             LogicalRect::from_xywh(24.0, 29.0, 36.0, 36.0),
             64,
@@ -807,11 +1000,11 @@ impl App {
             let active = self.page == *page;
             let hovered = c.hover == Some(Action::Nav(*page));
             if hovered && !active {
-                c.rect(14.0, y, 198.0, 41.0, Color::rgba(27, 35, 44, 255), 7.0);
+                c.rect(16.0, y, 194.0, 42.0, Color::rgba(27, 35, 44, 255), 7.0);
             }
             if active {
-                c.rect(14.0, y, 198.0, 41.0, SOFT, 7.0);
-                c.rect(14.0, y + 12.0, 3.0, 17.0, ACCENT, 1.5);
+                c.rect(16.0, y, 194.0, 42.0, SOFT, 10.0);
+                c.rect(16.0, y + 12.0, 3.0, 17.0, ACCENT, 1.5);
             }
             let _ = icon;
             c.b.icon(
@@ -838,7 +1031,7 @@ impl App {
                 active,
             );
             c.hits.push((
-                LogicalRect::from_xywh(14.0, y, 198.0, 41.0),
+                LogicalRect::from_xywh(16.0, y, 194.0, 42.0),
                 Action::Nav(*page),
             ));
         }
@@ -850,8 +1043,8 @@ impl App {
             MUTED,
             false,
         );
-        let x = 260.0;
-        let width = w - x - 34.0;
+        let x = 272.0;
+        let width = w - x - 40.0;
         let (title, sub) = match self.page {
             Page::Dashboard => ("Обзор сети", "Все маршруты под контролем."),
             Page::Access => ("Мой доступ", "Активация и срок подписки Everty."),
@@ -872,7 +1065,7 @@ impl App {
             ),
             Page::Help => ("Инструкция", "Пошаговые ответы: что включить и зачем."),
         };
-        c.text(x, 28.0, title, 27.0, TEXT, true);
+        c.text(x, 28.0, title, 28.0, TEXT, true);
         if let Some(ver) = &self.update_available {
             c.button(
                 w - 510.0,
@@ -883,10 +1076,10 @@ impl App {
                 true,
             );
         }
-        c.button(w - 335.0, 32.0, 148.0, "Компактно", Action::Compact, false);
+        c.button(w - 304.0, 32.0, 128.0, "Компактно", Action::Compact, false);
         c.text(x, 69.0, sub, 13.0, MUTED, false);
         c.badge(
-            w - 167.0,
+            w - 156.0,
             37.0,
             if self.connected {
                 "● Подключено"
@@ -899,20 +1092,29 @@ impl App {
         match self.page {
             Page::Help => {
                 let (title, body) = help::section(language, self.offset);
-                c.card(x, 131.0, width, h - 225.0);
+                c.card(x, 128.0, width, h - 225.0);
                 c.text(x + 24.0, 155.0, title, 20.0, TEXT, true);
                 let style = TextStyle {
-                    family: FontFamily::Named("Segoe UI".into()),
+                    family: FontFamily::Named(
+                        if cfg!(target_os = "macos") {
+                            "Helvetica Neue"
+                        } else if cfg!(target_os = "linux") {
+                            "DejaVu Sans"
+                        } else {
+                            "Segoe UI"
+                        }
+                        .into(),
+                    ),
                     font_size: LogicalPx(14.0),
                     line_height: LogicalPx(22.0),
                     ..TextStyle::default()
                 };
-                let layout = Arc::new(c.text.shape(body, &style, Some(LogicalPx(width - 80.0))));
+                let layout = Arc::new(c.text.shape(body, &style, Some(LogicalPx(width - 64.0))));
                 c.b.push_clip(LogicalRect::from_xywh(
                     x + 24.0,
                     201.0,
-                    width - 80.0,
-                    h - 390.0,
+                    width - 64.0,
+                    h - 365.0,
                 ));
                 c.b.text(LogicalPoint::new(x + 24.0, 201.0), layout, MUTED);
                 let _ = c.b.pop_clip();
@@ -946,7 +1148,7 @@ impl App {
                 }
             }
             Page::Access => {
-                c.card(x, 131.0, width, 228.0);
+                c.card(x, 128.0, width, 228.0);
                 c.b.icon(
                     IconId(18),
                     LogicalRect::from_xywh(x + 24.0, 157.0, 32.0, 32.0),
@@ -1067,8 +1269,8 @@ impl App {
                 }
             }
             Page::Dashboard => {
-                c.card(x, 130.0, width, 152.0);
-                c.rect(x + 22.0, 151.0, 42.0, 42.0, SOFT, 12.0);
+                c.card(x, 128.0, width, 152.0);
+                c.rect(x + 24.0, 151.0, 42.0, 42.0, SOFT, 12.0);
                 c.text(x + 34.0, 157.0, "⇄", 24.0, ACCENT, true);
                 c.text(
                     x + 78.0,
@@ -1082,9 +1284,10 @@ impl App {
                     TEXT,
                     true,
                 );
-                c.text(
+                c.fitted_text(
                     x + 78.0,
-                    181.0,
+                    184.0,
+                    (width - 318.0).max(1.0),
                     if self.connected {
                         "Трафик распределяется между доступными узлами"
                     } else if !self.settings.nodes.is_empty() {
@@ -1097,7 +1300,7 @@ impl App {
                     false,
                 );
                 c.button(
-                    w - 259.0,
+                    w - 233.0,
                     157.0,
                     169.0,
                     if self.busy {
@@ -1110,7 +1313,7 @@ impl App {
                     Action::Connect,
                     true,
                 );
-                c.line(x + 22.0, 216.0, width - 44.0);
+                c.line(x + 24.0, 216.0, width - 44.0);
                 c.text(
                     x + 24.0,
                     237.0,
@@ -1146,7 +1349,7 @@ impl App {
                     } else if self.connected && self.settings.tun {
                         "● TUN"
                     } else if self.system_proxy_active {
-                        "● Windows Proxy"
+                        "● System Proxy"
                     } else {
                         ""
                     },
@@ -1154,7 +1357,7 @@ impl App {
                     ACCENT,
                     false,
                 );
-                let gap = 14.0;
+                let gap = 16.0;
                 let cw = (width - 2.0 * gap) / 3.0;
                 for (i, (label, value, detail)) in [
                     (
@@ -1190,16 +1393,16 @@ impl App {
                 {
                     let cx = x + i as f64 * (cw + gap);
                     c.card(cx, 300.0, cw, 125.0);
-                    c.text(cx + 19.0, 317.0, label, 11.0, MUTED, true);
+                    c.text(cx + 24.0, 317.0, label, 11.0, MUTED, true);
                     c.text(
-                        cx + 19.0,
+                        cx + 24.0,
                         343.0,
                         value,
                         29.0,
                         if i == 1 { ACCENT } else { TEXT },
                         true,
                     );
-                    c.text(cx + 19.0, 393.0, detail, 11.0, MUTED, false);
+                    c.text(cx + 24.0, 393.0, detail, 11.0, MUTED, false);
                 }
                 c.text(x, 450.0, "Пул серверов", 18.0, TEXT, true);
                 c.text(
@@ -1211,7 +1414,7 @@ impl App {
                     false,
                 );
                 c.button(
-                    w - 190.0,
+                    w - 196.0,
                     444.0,
                     156.0,
                     "Все серверы →",
@@ -1227,6 +1430,7 @@ impl App {
                     500.0,
                     width,
                     (h - 595.0).max(100.0),
+                    "",
                 );
             }
             Page::Servers => {
@@ -1242,68 +1446,67 @@ impl App {
                     TEXT,
                     true,
                 );
-                c.button(w - 159.0, 128.0, 125.0, "+ Добавить", Action::Import, true);
-                c.button(
-                    w - 292.0,
+                c.icon_label_button(w - 165.0, 128.0, 125.0, 5, "Добавить", Action::Import, true);
+                c.icon_button(
+                    w - 217.0,
                     128.0,
-                    125.0,
-                    "📥 Принять QR",
+                    21,
                     Action::OpenLanSync,
-                    false,
+                    "Принять серверы по QR / Wi-Fi",
                 );
                 c.icon_button(
-                    w - 342.0,
+                    w - 269.0,
                     128.0,
                     10,
                     Action::RankServers,
-                    if self.settings.rank_servers {
-                        "Сортировка по оценке включена"
-                    } else {
-                        "Сортировать по оценке"
-                    },
+                    "Сортировать по оценке",
                 );
                 c.icon_button(
-                    w - 386.0,
+                    w - 321.0,
                     128.0,
                     9,
                     Action::DisableAllServers,
                     "Выключить все серверы",
                 );
                 c.icon_button(
-                    w - 430.0,
+                    w - 373.0,
                     128.0,
                     8,
                     Action::EnableAllServers,
                     "Включить все серверы",
                 );
-                c.text(
-                    x,
-                    177.0,
-                    if self.connected {
-                        "Чтобы изменить серверы, сначала отключитесь."
-                    } else {
-                        "Нажмите на сервер, чтобы включить или выключить его."
-                    },
-                    12.0,
-                    MUTED,
-                    false,
+                let rect = search_field(
+                    &mut c,
+                    &self.search_edits[0],
+                    &mut self.search_view,
+                    &mut self.search_scroll,
+                    self.search_focused && self.modal.is_none(),
+                    self.caret_on,
+                    LogicalRect::from_xywh(x, 184.0, width, 44.0),
+                    "Поиск по названию, адресу или протоколу",
+                    server_matches,
+                    self.settings.nodes.len(),
                 );
+                if self.modal.is_none() {
+                    self.search_input_rect = Some(rect);
+                }
                 server_list(
                     &mut c,
                     &self.settings,
                     self.connected,
                     self.offset,
                     x,
-                    217.0,
+                    252.0,
                     width,
-                    h - 310.0,
+                    h - 345.0,
+                    &server_query,
                 );
             }
             Page::Subscriptions => {
-                c.card(x, 131.0, width, 118.0);
-                c.text(x + 22.0, 150.0, "Источники серверов", 20.0, TEXT, true);
+                c.card(x, 128.0, width, 118.0);
+                c.text(x + 24.0, 150.0, "Источники серверов", 20.0, TEXT, true);
                 c.text(
-                    x + 22.0,
+                    x + 24.0,
                     190.0,
                     "Ваши ссылки подписок и отдельные серверы.",
                     12.0,
@@ -1311,7 +1514,7 @@ impl App {
                     false,
                 );
                 c.text(
-                    x + 22.0,
+                    x + 24.0,
                     218.0,
                     if self.subscription_changes_pending {
                         "Новый список серверов применится при следующем подключении."
@@ -1322,12 +1525,12 @@ impl App {
                     MUTED,
                     false,
                 );
-                c.button(w - 159.0, 149.0, 125.0, "+ Добавить", Action::Import, true);
+                c.button(w - 189.0, 152.0, 125.0, "+ Добавить", Action::Import, true);
                 c.button(
-                    w - 292.0,
-                    149.0,
+                    w - 326.0,
+                    152.0,
                     125.0,
-                    "📥 Принять QR",
+                    "Принять QR",
                     Action::OpenLanSync,
                     false,
                 );
@@ -1351,21 +1554,29 @@ impl App {
                 c.card(x, 309.0, width, h - 403.0);
                 if self.settings.subscriptions.is_empty() {
                     c.text(
-                        x + 22.0,
+                        x + 24.0,
                         335.0,
                         "Добавьте HTTPS-ссылку подписки",
                         19.0,
                         TEXT,
                         true,
                     );
-                    c.text(x + 22.0, 375.0, "У старых импортов ссылка не сохранялась. Добавьте её заново для обновления.", 12.0, MUTED, false);
+                    c.text(x + 24.0, 375.0, "У старых импортов ссылка не сохранялась. Добавьте её заново для обновления.", 12.0, MUTED, false);
                     c.text(
-                        x + 22.0,
+                        x + 24.0,
                         408.0,
                         "Существующие серверы останутся в библиотеке.",
                         12.0,
                         MUTED,
                         false,
+                    );
+                    c.button(
+                        x + 24.0,
+                        456.0,
+                        224.0,
+                        "+ Добавить подписку",
+                        Action::Import,
+                        true,
                     );
                 }
                 for (position, source) in self
@@ -1383,7 +1594,15 @@ impl App {
                         .iter()
                         .filter(|n| n.subscription_ids.contains(&source.id))
                         .count();
-                    c.raw_text(x + 22.0, y, &shortened(&source.name, 60), 16.0, TEXT, true);
+                    c.fitted_text(
+                        x + 24.0,
+                        y + 4.0,
+                        width - 115.0,
+                        &source.name,
+                        16.0,
+                        TEXT,
+                        true,
+                    );
                     let age = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
@@ -1403,7 +1622,7 @@ impl App {
                         format!("обновлено {} ч. назад", age / 3600)
                     };
                     c.text(
-                        x + 22.0,
+                        x + 24.0,
                         y + 26.0,
                         &shortened(
                             &format!(
@@ -1442,7 +1661,7 @@ impl App {
                         c.text(x + width - 65.0, y + 10.0, "…", 16.0, MUTED, true);
                     }
                     c.button(
-                        x + 22.0,
+                        x + 24.0,
                         y + 53.0,
                         110.0,
                         "Название",
@@ -1506,7 +1725,7 @@ impl App {
                 }
             }
             Page::About => {
-                c.card(x, 131.0, width, 410.0);
+                c.card(x, 128.0, width, 410.0);
                 c.b.image(
                     LogicalRect::from_xywh(x + 28.0, 161.0, 72.0, 72.0),
                     64,
@@ -1533,45 +1752,32 @@ impl App {
                     MUTED,
                     false,
                 );
-                c.button(
-                    x + 28.0,
-                    388.0,
-                    216.0,
-                    "♥ Поддержать ↗",
-                    Action::OpenDonate,
-                    true,
-                );
-                c.button(
-                    x + 252.0,
-                    388.0,
-                    150.0,
-                    "Everty ↗",
-                    Action::OpenAboutSite,
-                    false,
-                );
-                c.button(
-                    x + 410.0,
-                    388.0,
-                    120.0,
-                    "GitHub ↗",
-                    Action::OpenGitHub,
-                    false,
-                );
-                c.button(
-                    x + 538.0,
-                    388.0,
-                    150.0,
-                    "✈ Telegram ↗",
-                    Action::OpenTelegram,
-                    false,
-                );
+                let button_w = (width - 56.0 - 36.0) / 4.0;
+                for (i, (label, action, primary)) in [
+                    ("Поддержать ↗", Action::OpenDonate, true),
+                    ("Everty ↗", Action::OpenAboutSite, false),
+                    ("GitHub ↗", Action::OpenGitHub, false),
+                    ("Telegram ↗", Action::OpenTelegram, false),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    c.button(
+                        x + 28.0 + i as f64 * (button_w + 12.0),
+                        392.0,
+                        button_w,
+                        label,
+                        action,
+                        primary,
+                    );
+                }
                 c.text(
                     x + 28.0,
                     455.0,
                     if cfg!(target_os = "macos") {
                         "Rust + EvertyUI · сетевое ядро Mihomo · macOS"
                     } else {
-                        "Rust + EvertyUI · сетевое ядро Mihomo · Windows, Android & TV"
+                        "Rust + EvertyUI · Mihomo · Windows, macOS, Linux, Android & TV"
                     },
                     12.0,
                     MUTED,
@@ -1579,112 +1785,161 @@ impl App {
                 );
             }
             Page::Routing => {
-                let card_w = width - 26.0;
-                c.card(x, 131.0, card_w, 110.0);
-                c.text(x + 22.0, 150.0, "ПОЛИТИКА МАРШРУТИЗАЦИИ", 10.0, MUTED, true);
-                c.text(
-                    x + 22.0,
-                    174.0,
-                    self.settings.policy.label(),
-                    22.0,
-                    TEXT,
-                    true,
-                );
-                c.text(
-                    x + 22.0,
-                    209.0,
-                    policy_detail(self.settings.policy),
-                    12.0,
-                    MUTED,
-                    false,
-                );
-                c.icon_button(
-                    w - 100.0,
-                    166.0,
-                    14,
-                    Action::Policy,
-                    "Сменить алгоритм выбора сервера",
-                );
-                c.icon_button(
-                    w - 192.0,
-                    166.0,
-                    7,
-                    Action::ImportRoutes,
-                    "Импортировать правила из файла",
-                );
-                c.icon_button(
-                    w - 146.0,
-                    166.0,
-                    6,
-                    Action::ExportRoutes,
-                    "Экспортировать правила в файл",
-                );
+                let card_w = width;
+                if !self.show_antigravity_patches {
+                    c.card(x, 128.0, card_w, 110.0);
+                    c.text(x + 24.0, 150.0, "ПОЛИТИКА МАРШРУТИЗАЦИИ", 10.0, MUTED, true);
+                    c.text(
+                        x + 24.0,
+                        174.0,
+                        self.settings.policy.label(),
+                        22.0,
+                        TEXT,
+                        true,
+                    );
+                    c.text(
+                        x + 24.0,
+                        209.0,
+                        policy_detail(self.settings.policy),
+                        12.0,
+                        MUTED,
+                        false,
+                    );
+                    c.icon_button(
+                        w - 104.0,
+                        166.0,
+                        14,
+                        Action::Policy,
+                        "Сменить алгоритм выбора сервера",
+                    );
+                    c.icon_button(
+                        w - 200.0,
+                        166.0,
+                        7,
+                        Action::ImportRoutes,
+                        "Импортировать правила из файла",
+                    );
+                    c.icon_button(
+                        w - 152.0,
+                        166.0,
+                        6,
+                        Action::ExportRoutes,
+                        "Экспортировать правила в файл",
+                    );
+                }
+                let toolbar_y = if self.show_antigravity_patches {
+                    128.0
+                } else {
+                    264.0
+                };
                 c.button(
                     x,
-                    264.0,
+                    toolbar_y,
                     115.0,
                     "Правила",
                     Action::ShowAntigravityPatches(false),
                     !self.show_antigravity_patches,
                 );
+                #[cfg(any(windows, target_os = "macos"))]
                 c.button(
                     x + 123.0,
-                    264.0,
+                    toolbar_y,
                     105.0,
                     "Патчи",
                     Action::ShowAntigravityPatches(true),
                     self.show_antigravity_patches,
                 );
                 if !self.show_antigravity_patches {
-                    c.button(w - 195.0, 264.0, 135.0, "+ Правило", Action::AddRule, true);
-                    c.button(
-                        w - 310.0,
+                    c.icon_label_button(
+                        w - 175.0,
                         264.0,
-                        105.0,
-                        "RU сайты",
-                        Action::AddRuDomains,
-                        false,
+                        135.0,
+                        5,
+                        "Правило",
+                        Action::AddRule,
+                        true,
                     );
                     c.icon_button(
-                        w - 356.0,
+                        w - 227.0,
+                        264.0,
+                        24,
+                        Action::AddRuDomains,
+                        "Российские сайты",
+                    );
+                    c.icon_button(
+                        w - 279.0,
                         264.0,
                         12,
                         Action::AddProcessRule,
                         "Добавить правило для приложения",
                     );
-                    c.button(
-                        w - 495.0,
+                    c.icon_button(
+                        w - 331.0,
                         264.0,
-                        130.0,
-                        "Antigravity",
+                        25,
                         Action::AddAntigravity,
-                        false,
+                        "Правило для Antigravity",
                     );
+                    let rect = search_field(
+                        &mut c,
+                        &self.search_edits[1],
+                        &mut self.search_view,
+                        &mut self.search_scroll,
+                        self.search_focused && self.modal.is_none(),
+                        self.caret_on,
+                        LogicalRect::from_xywh(x, 320.0, width, 44.0),
+                        "Поиск по правилу, приложению, заметке или маршруту",
+                        route_rows.len(),
+                        rule_total,
+                    );
+                    if self.modal.is_none() {
+                        self.search_input_rect = Some(rect);
+                    }
                 }
-                c.card(x, 341.0, card_w, h - 435.0);
+                c.card(
+                    x,
+                    if self.show_antigravity_patches {
+                        200.0
+                    } else {
+                        380.0
+                    },
+                    card_w,
+                    h - if self.show_antigravity_patches {
+                        294.0
+                    } else {
+                        474.0
+                    },
+                );
                 if self.show_antigravity_patches {
-                    c.text(x + 24.0, 362.0, "Antigravity — управление патчами", 18.0, TEXT, true);
+                    c.text(x + 24.0, 224.0, "Патчи Antigravity", 18.0, TEXT, true);
                     c.text(
                         x + 24.0,
-                        388.0,
-                        "Обнаружение установленных компонентов и снятие региональных ограничений",
+                        254.0,
+                        "Проверка компонентов и резервные копии.",
                         12.0,
                         MUTED,
                         false,
                     );
                     c.button(
                         w - 200.0,
-                        360.0,
+                        220.0,
                         140.0,
-                        if self.antigravity_patch_busy { "Проверка…" } else { "Проверить ↻" },
+                        if self.antigravity_patch_busy {
+                            "Проверка…"
+                        } else {
+                            "Проверить ↻"
+                        },
                         Action::ScanAntigravityPatches,
                         false,
                     );
-                    let has_backup = self.antigravity_patches.as_ref().map_or(false, |r| r.has_backup);
+                    let has_backup = self
+                        .antigravity_patches
+                        .as_ref()
+                        .map_or(false, |r| r.has_backup);
                     if has_backup {
                         c.button(
                             w - 395.0,
-                            360.0,
+                            220.0,
                             185.0,
                             "Восстановить оригинал",
                             Action::RestoreAntigravityPatches,
@@ -1692,33 +1947,41 @@ impl App {
                         );
                     }
 
-                    // Restart Tip Box
-                    let notice_y = 415.0;
-                    c.rect(x + 20.0, notice_y, card_w - 40.0, 52.0, BG, 8.0);
-                    c.b.stroke_rect(
-                        LogicalRect::from_xywh(x + 20.0, notice_y, card_w - 40.0, 52.0),
-                        WARNING.with_opacity(0.35),
-                        1.0,
-                        8.0,
+                    let notice_y = 286.0;
+                    c.rect(x + 24.0, notice_y, card_w - 48.0, 60.0, BG, 10.0);
+                    c.fitted_text(
+                        x + 40.0,
+                        notice_y + 10.0,
+                        card_w - 80.0,
+                        "После смены режима VPN перезапустите Antigravity",
+                        12.0,
+                        WARNING,
+                        true,
                     );
-                    c.text(x + 32.0, notice_y + 8.0, "💡 Подсказка: Перезапуск Antigravity при смене состояния VPN", 12.0, WARNING, true);
-                    c.text(
-                        x + 32.0,
-                        notice_y + 24.0,
-                        "После включения или отключения VPN приложение Antigravity необходимо перезапустить.",
-                        11.0,
-                        TEXT,
-                        false,
-                    );
-                    c.text(
-                        x + 32.0,
-                        notice_y + 37.0,
-                        "Если в чате «Error Agent execution terminated due to error» — запрос пошёл мимо VPN. Перезапустите Antigravity!",
-                        10.0,
+                    c.fitted_text(
+                        x + 40.0,
+                        notice_y + 32.0,
+                        card_w - 80.0,
+                        "Так новые соединения приложения используют актуальный маршрут.",
+                        12.0,
                         MUTED,
                         false,
                     );
 
+                    #[cfg(target_os = "macos")]
+                    let comp_rows = [
+                        (
+                            multilink_core::antigravity_patch::ComponentKind::Desktop,
+                            "Antigravity для macOS",
+                            "Mach-O · language_server · ARM64 / Intel / Universal",
+                        ),
+                        (
+                            multilink_core::antigravity_patch::ComponentKind::Cli,
+                            "Antigravity CLI для macOS",
+                            "~/.gemini/bin/agy · только бинарник Mach-O",
+                        ),
+                    ];
+                    #[cfg(not(target_os = "macos"))]
                     let comp_rows = [
                         (
                             multilink_core::antigravity_patch::ComponentKind::Desktop,
@@ -1737,13 +2000,15 @@ impl App {
                         ),
                     ];
 
-                    let mut cy = 480.0;
+                    let mut cy = 362.0;
                     for (comp_type, comp_name, comp_files) in comp_rows {
                         let comp_info = self
                             .antigravity_patches
                             .as_ref()
                             .and_then(|r| r.components.iter().find(|c| c.kind == comp_type));
-                        let state = comp_info.map(|c| c.state).unwrap_or(multilink_core::antigravity_patch::PatchState::Unknown);
+                        let state = comp_info
+                            .map(|c| c.state)
+                            .unwrap_or(multilink_core::antigravity_patch::PatchState::Unknown);
 
                         let (state_label, state_color, can_patch) = match state {
                             multilink_core::antigravity_patch::PatchState::Patched => {
@@ -1764,8 +2029,24 @@ impl App {
 
                         c.text(x + 28.0, cy + 5.0, "●", 14.0, state_color, false);
                         c.text(x + 48.0, cy + 4.0, comp_name, 15.0, TEXT, true);
-                        c.text(x + 48.0, cy + 24.0, comp_files, 11.0, MUTED, false);
-                        c.text(w - 370.0, cy + 14.0, state_label, 13.0, state_color, true);
+                        c.fitted_text(
+                            x + 48.0,
+                            cy + 26.0,
+                            card_w - 410.0,
+                            comp_files,
+                            11.0,
+                            MUTED,
+                            false,
+                        );
+                        c.fitted_text(
+                            w - 370.0,
+                            cy + 14.0,
+                            152.0,
+                            state_label,
+                            12.0,
+                            state_color,
+                            true,
+                        );
 
                         if can_patch {
                             let is_checked = self.antigravity_selected_patches.contains(&comp_type);
@@ -1773,7 +2054,11 @@ impl App {
                                 w - 200.0,
                                 cy + 5.0,
                                 140.0,
-                                if is_checked { "☑ Выбрано" } else { "☐ Применить" },
+                                if is_checked {
+                                    "☑ Выбрано"
+                                } else {
+                                    "☐ Применить"
+                                },
                                 Action::TogglePatchComponent(comp_type),
                                 is_checked,
                             );
@@ -1784,9 +2069,24 @@ impl App {
                     }
 
                     let selected_count = self.antigravity_selected_patches.len();
-                    c.text(x + 28.0, cy + 18.0, &format!("Выбрано компонентов: {selected_count}"), 13.0, TEXT, true);
+                    c.text(
+                        x + 28.0,
+                        cy + 18.0,
+                        &format!("Выбрано компонентов: {selected_count}"),
+                        13.0,
+                        TEXT,
+                        true,
+                    );
                     if let Some(status) = &self.antigravity_patch_status {
-                        c.text(x + 220.0, cy + 18.0, status, 12.0, ACCENT, false);
+                        c.fitted_text(
+                            x + 220.0,
+                            cy + 18.0,
+                            card_w - 470.0,
+                            status,
+                            12.0,
+                            ACCENT,
+                            false,
+                        );
                     }
                     c.button(
                         w - 245.0,
@@ -1796,19 +2096,38 @@ impl App {
                         Action::ApplyAntigravityPatches,
                         selected_count > 0 && !self.antigravity_patch_busy,
                     );
-                    c.text(
+                    c.fitted_text(
                         x + 28.0,
-                        cy + 45.0,
+                        cy + 58.0,
+                        card_w - 56.0,
                         "Безопасность: Резервная копия создаётся автоматически. Системные переменные https_proxy не изменяются.",
                         11.0,
                         MUTED,
                         false,
                     );
+                } else if !self.settings.rules.is_empty() && route_rows.is_empty() {
+                    c.text(x + 24.0, 408.0, "Ничего не найдено", 20.0, TEXT, true);
+                    c.text(
+                        x + 24.0,
+                        448.0,
+                        "Попробуйте другой запрос или очистите поиск.",
+                        13.0,
+                        MUTED,
+                        false,
+                    );
+                    c.button(
+                        x + 24.0,
+                        488.0,
+                        180.0,
+                        "Очистить поиск",
+                        Action::ClearSearch,
+                        false,
+                    );
                 } else if self.settings.rules.is_empty() {
-                    c.text(x + 26.0, 370.0, "Пока без исключений", 20.0, TEXT, true);
+                    c.text(x + 26.0, 408.0, "Пока без исключений", 20.0, TEXT, true);
                     c.text(
                         x + 26.0,
-                        407.0,
+                        448.0,
                         "Добавьте example.com, 192.168.1.1 или 10.0.0.0/8.",
                         14.0,
                         MUTED,
@@ -1816,105 +2135,211 @@ impl App {
                     );
                     c.text(
                         x + 26.0,
-                        438.0,
+                        480.0,
                         "Добавлять и удалять исключения можно без отключения VPN.",
                         13.0,
                         MUTED,
                         false,
                     );
                 } else {
+                    let delete_x = x + card_w - 64.0;
+                    let edit_x = delete_x - 48.0;
+                    let status_x = edit_x - 124.0;
+                    let route_x = status_x - 148.0;
+                    c.text(x + 24.0, 396.0, "ПРАВИЛО", 10.0, MUTED, true);
+                    c.text(route_x, 396.0, "МАРШРУТ", 10.0, MUTED, true);
+                    c.text(status_x, 396.0, "СОСТОЯНИЕ", 10.0, MUTED, true);
+                    c.text(edit_x + 2.0, 396.0, "ДЕЙСТВИЯ", 10.0, MUTED, true);
+                    c.line(x + 24.0, 422.0, card_w - 48.0);
                     for (row, (i, rule)) in route_rows
                         .into_iter()
                         .enumerate()
                         .skip(self.offset)
-                        .take(((h - 458.0) / 58.0).max(1.0) as usize)
+                        .take(((h - 538.0) / 60.0).max(1.0) as usize)
                     {
-                        let y = 355.0 + (row - self.offset) as f64 * 58.0;
+                        let y = 432.0 + (row - self.offset) as f64 * 60.0;
                         let parts: Vec<_> = rule.split(',').collect();
                         let key = multilink_core::rule_key(rule);
+                        let disabled = self.settings.disabled_rules.contains(&key);
+                        let row_rect = LogicalRect::from_xywh(x + 12.0, y, card_w - 24.0, 56.0);
+                        let action = Action::RuleDetails(i);
+                        if disabled || c.hover == Some(action) {
+                            c.b.fill_rect(
+                                row_rect,
+                                if c.hover == Some(action) {
+                                    LINE.with_opacity(0.5)
+                                } else {
+                                    BG.with_opacity(0.65)
+                                },
+                                10.0,
+                            );
+                        }
+                        if !self.busy {
+                            c.hits.push((row_rect, action));
+                        }
+                        let (kind, icon) = match parts.first().copied().unwrap_or("") {
+                            "PROCESS-NAME" => ("Приложение", 12),
+                            "PROCESS-PATH" | "PROCESS-PATH-WILDCARD" => ("Путь приложения", 12),
+                            "RULE-SET" => ("Набор сайтов", 14),
+                            "IP-CIDR" | "IP-CIDR6" => ("Подсеть", 14),
+                            _ => ("Домен", 4),
+                        };
+                        c.rect(
+                            x + 24.0,
+                            y + 11.0,
+                            34.0,
+                            34.0,
+                            if disabled {
+                                LINE.with_opacity(0.45)
+                            } else {
+                                SOFT
+                            },
+                            9.0,
+                        );
+                        let native_icon = {
+                            #[cfg(target_os = "macos")]
+                            {
+                                if let Some(pixels) = parts
+                                    .get(1)
+                                    .and_then(|value| app_badges.get(*value))
+                                    .and_then(|badge| badge.icon.as_ref())
+                                {
+                                    c.b.image(
+                                        LogicalRect::from_xywh(x + 24.0, y + 11.0, 34.0, 34.0),
+                                        64,
+                                        64,
+                                        pixels.clone(),
+                                    );
+                                    if disabled {
+                                        c.rect(
+                                            x + 24.0,
+                                            y + 11.0,
+                                            34.0,
+                                            34.0,
+                                            PANEL.with_opacity(0.5),
+                                            9.0,
+                                        );
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                false
+                            }
+                        };
+                        if !native_icon {
+                            c.b.icon(
+                                IconId(icon),
+                                LogicalRect::from_xywh(x + 32.0, y + 19.0, 18.0, 18.0),
+                                if disabled { MUTED } else { ACCENT },
+                            );
+                        }
                         let members = self
                             .settings
                             .rule_groups
                             .iter()
-                            .find(|group| group.first() == Some(&key))
+                            .find(|g| g.first() == Some(&key))
                             .map_or(1, Vec::len);
                         let value = parts.get(1).copied().unwrap_or_default();
-                        let label = if members > 1 {
+                        #[cfg(target_os = "macos")]
+                        let value = app_badges
+                            .get(value)
+                            .map(|badge| badge.name.as_str())
+                            .unwrap_or(value);
+                        let title = if value == "RU-SITES" {
+                            i18n::tr(language, "Российские сайты").into_owned()
+                        } else if members > 1 {
                             format!("{value}  +{}", members - 1)
                         } else {
                             value.to_owned()
                         };
-                        c.b.push_clip(LogicalRect::from_xywh(
-                            x + 20.0,
-                            y,
-                            (card_w - 330.0).max(1.0),
-                            54.0,
-                        ));
-                        c.text(
-                            x + 20.0,
-                            y + 9.0,
-                            if parts.get(1) == Some(&"RU-SITES") {
-                                "Российские сайты"
-                            } else {
-                                &label
-                            },
-                            15.0,
-                            TEXT,
+                        let name_x = x + 72.0;
+                        let name_w = (route_x - name_x - 20.0).max(1.0);
+                        c.fitted_text(
+                            name_x,
+                            y + 7.0,
+                            name_w,
+                            &title,
+                            14.0,
+                            if disabled { MUTED } else { TEXT },
                             true,
                         );
-                        let target = parts.get(2).copied().unwrap_or("DIRECT");
-                        if let Some(note) = self
+                        let detail = self
                             .settings
                             .rule_notes
-                            .get(&multilink_core::rule_key(rule))
-                        {
-                            c.raw_text(
-                                x + 20.0,
-                                y + 32.0,
-                                &shortened(&note.replace(['\n', '\r', '\t'], " "), 43),
-                                10.0,
-                                MUTED,
-                                false,
-                            );
-                        }
-                        let _ = c.b.pop_clip();
-                        let server_name = multilink_core::server_route_name(target);
-                        let label = if target == "DIRECT" {
-                            "Напрямую"
-                        } else if target == "MULTILINK" {
-                            "Через VPN"
-                        } else {
-                            server_name.as_deref().unwrap_or_else(|| {
-                                target.strip_prefix("COUNTRY-").unwrap_or(target)
-                            })
+                            .get(&key)
+                            .filter(|note| !note.is_empty())
+                            .map(|note| note.replace(['\n', '\r', '\t'], " "))
+                            .unwrap_or_else(|| i18n::tr(language, kind).into_owned());
+                        c.fitted_text(name_x, y + 31.0, name_w, &detail, 11.0, MUTED, false);
+                        let target = parts.get(2).copied().unwrap_or("DIRECT");
+                        let target_label = match target {
+                            "DIRECT" => i18n::tr(language, "Напрямую").into_owned(),
+                            "MULTILINK" => i18n::tr(language, "Через VPN").into_owned(),
+                            _ => multilink_core::server_route_name(target).unwrap_or_else(|| {
+                                target.strip_prefix("COUNTRY-").unwrap_or(target).to_owned()
+                            }),
                         };
-                        c.text(
-                            w - 310.0,
-                            y + 12.0,
-                            &shortened(label, 16),
-                            11.0,
-                            ACCENT,
+                        c.rect(
+                            route_x,
+                            y + 15.0,
+                            136.0,
+                            26.0,
+                            if disabled {
+                                LINE.with_opacity(0.4)
+                            } else {
+                                SOFT
+                            },
+                            8.0,
+                        );
+                        c.fitted_text(
+                            route_x + 10.0,
+                            y + 19.0,
+                            116.0,
+                            &target_label,
+                            11.5,
+                            if disabled { MUTED } else { ACCENT },
                             true,
                         );
-                        c.icon_button(w - 150.0, y, 1, Action::EditRule(i), "Изменить правило");
-                        c.icon_button(w - 104.0, y, 2, Action::DeleteRule(i), "Удалить правило");
+                        c.badge_sized(
+                            status_x,
+                            y + 15.0,
+                            if disabled {
+                                "○ Выключено"
+                            } else {
+                                "● Включено"
+                            },
+                            !disabled,
+                            112.0,
+                        );
+                        c.icon_button(edit_x, y + 8.0, 1, Action::EditRule(i), "Изменить правило");
+                        c.icon_button(
+                            delete_x,
+                            y + 8.0,
+                            2,
+                            Action::DeleteRule(i),
+                            "Удалить правило",
+                        );
                     }
                 }
             }
             Page::Statistics => {
-                c.card(x, 131.0, width, 244.0);
+                c.card(x, 128.0, width, 244.0);
                 c.text(
-                    x + 22.0,
+                    x + 24.0,
                     151.0,
                     "Трафик с начала подключения",
                     18.0,
                     TEXT,
                     true,
                 );
-                c.text(x + 22.0, 185.0, "↓ Загрузка", 12.0, ACCENT, true);
+                c.text(x + 24.0, 185.0, "↓ Загрузка", 12.0, ACCENT, true);
                 c.text(x + 135.0, 185.0, "↑ Отдача", 12.0, MUTED, false);
                 for i in 0..4 {
-                    c.line(x + 22.0, 230.0 + i as f64 * 39.0, width - 44.0);
+                    c.line(x + 24.0, 230.0 + i as f64 * 39.0, width - 44.0);
                 }
                 if self.history.is_empty() {
                     c.text(
@@ -1933,7 +2358,7 @@ impl App {
                         .fold(1024.0, f64::max);
                     let bar = (width - 44.0) / 90.0;
                     for (i, (d, u)) in self.history.iter().enumerate() {
-                        let px = x + 22.0 + i as f64 * bar;
+                        let px = x + 24.0 + i as f64 * bar;
                         let dh = (d / max * 130.0).max(1.0);
                         let uh = (u / max * 130.0).max(1.0);
                         c.rect(px, 358.0 - dh, bar * 0.48, dh, ACCENT, 1.0);
@@ -1972,7 +2397,7 @@ impl App {
             Page::Settings => {
                 let page_start_hits = c.hits.len();
                 let page_start_disabled = c.disabled_hits.len();
-                let card_w = width - 26.0;
+                let card_w = width;
                 let scroll_y = self.offset as f64 * 35.0;
                 let clip_top = 115.0;
                 let clip_bottom = (h - 75.0).max(clip_top + 10.0);
@@ -1984,12 +2409,12 @@ impl App {
                 ));
 
                 // Card 1: Network Connection Modes
-                let y1 = 125.0 - scroll_y;
-                c.card(x, y1, card_w, 280.0);
-                c.text(x + 24.0, y1 + 15.0, "Подключение", 17.0, TEXT, true);
+                let y1 = 128.0 - scroll_y;
+                c.card(x, y1, card_w, 328.0);
+                c.text(x + 24.0, y1 + 20.0, "Подключение", 17.0, TEXT, true);
                 c.text(
                     x + 24.0,
-                    y1 + 44.0,
+                    y1 + 56.0,
                     if cfg!(target_os = "macos") {
                         "Системный прокси"
                     } else {
@@ -2001,46 +2426,50 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y1 + 65.0,
+                    y1 + 78.0,
                     if cfg!(target_os = "macos") {
                         "Автоматически настраивать прокси браузеров и приложений."
+                    } else if cfg!(target_os = "linux") {
+                        "Автоматическая настройка прокси рабочего стола GNOME."
                     } else {
                         "Для браузеров и приложений с поддержкой прокси."
                     },
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.toggle(
                     x + card_w - 68.0,
-                    y1 + 41.0,
+                    y1 + 52.0,
                     self.settings.system_proxy,
                     Action::ToggleSystemProxy,
                 );
-                c.line(x + 24.0, y1 + 88.0, card_w - 48.0);
-                c.text(x + 24.0, y1 + 100.0, "TUN — весь трафик", 14.0, TEXT, true);
+                c.line(x + 24.0, y1 + 104.0, card_w - 48.0);
+                c.text(x + 24.0, y1 + 120.0, "TUN — весь трафик", 14.0, TEXT, true);
                 c.text(
                     x + 24.0,
-                    y1 + 121.0,
+                    y1 + 142.0,
                     if cfg!(target_os = "macos") {
                         "Весь трафик Mac, включая DNS. macOS запросит доступ при подключении."
+                    } else if cfg!(target_os = "linux") {
+                        "Весь трафик Linux. Сетевые права ядра настраивает пакет DEB/RPM."
                     } else {
                         "Перехват сетевого стека (требуются права администратора)."
                     },
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.toggle(
                     x + card_w - 68.0,
-                    y1 + 97.0,
+                    y1 + 116.0,
                     self.settings.tun,
                     Action::ToggleTun,
                 );
-                c.line(x + 24.0, y1 + 144.0, card_w - 48.0);
+                c.line(x + 24.0, y1 + 168.0, card_w - 48.0);
                 c.text(
                     x + 24.0,
-                    y1 + 156.0,
+                    y1 + 184.0,
                     "Режим «Только правила»",
                     14.0,
                     TEXT,
@@ -2048,22 +2477,22 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y1 + 177.0,
+                    y1 + 206.0,
                     "Обычный трафик напрямую, VPN — только для сайтов/игр из правил.",
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.toggle(
                     x + card_w - 68.0,
-                    y1 + 153.0,
+                    y1 + 180.0,
                     self.settings.rules_only,
                     Action::ToggleRulesOnly,
                 );
-                c.line(x + 24.0, y1 + 200.0, card_w - 48.0);
+                c.line(x + 24.0, y1 + 232.0, card_w - 48.0);
                 c.text(
                     x + 24.0,
-                    y1 + 212.0,
+                    y1 + 248.0,
                     "Изолировать локальный прокси",
                     14.0,
                     TEXT,
@@ -2071,9 +2500,9 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y1 + 233.0,
+                    y1 + 270.0,
                     "Ограничить доступ сторонних приложений к SOCKS/HTTP и API.",
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
@@ -2081,7 +2510,7 @@ impl App {
                     multilink_mihomo::proxy_isolation_status(&self.settings, self.connected);
                 c.text(
                     x + 24.0,
-                    y1 + 254.0,
+                    y1 + 294.0,
                     iso_desc,
                     10.5,
                     if iso_active {
@@ -2095,7 +2524,7 @@ impl App {
                 );
                 c.button(
                     x + card_w - 188.0,
-                    y1 + 216.0,
+                    y1 + 252.0,
                     108.0,
                     "Подробнее",
                     Action::ShowProxyIsolationDetails,
@@ -2103,20 +2532,22 @@ impl App {
                 );
                 c.toggle(
                     x + card_w - 68.0,
-                    y1 + 219.0,
+                    y1 + 248.0,
                     self.settings.isolate_local_proxy,
                     Action::ToggleIsolateLocalProxy,
                 );
 
                 // Card 2: Autostart & Autoconnect
-                let y2 = 417.0 - scroll_y;
-                c.card(x, y2, card_w, 148.0);
-                c.text(x + 24.0, y2 + 15.0, "Запуск программы", 16.0, TEXT, true);
+                let y2 = 472.0 - scroll_y;
+                c.card(x, y2, card_w, 168.0);
+                c.text(x + 24.0, y2 + 20.0, "Запуск программы", 16.0, TEXT, true);
                 c.text(
                     x + 24.0,
-                    y2 + 44.0,
+                    y2 + 52.0,
                     if cfg!(target_os = "macos") {
                         "Запускать при входе в macOS"
+                    } else if cfg!(target_os = "linux") {
+                        "Запускать при входе в систему"
                     } else {
                         "Запускать вместе с Windows"
                     },
@@ -2126,26 +2557,28 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y2 + 65.0,
+                    y2 + 74.0,
                     if cfg!(target_os = "macos") {
                         "Работать в фоне со значком в строке меню."
+                    } else if cfg!(target_os = "linux") {
+                        "Открывать окно при входе в систему. Закрытие окна завершает VPN."
                     } else {
                         "Приложение запускается в фоновом режиме в системном трее."
                     },
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.toggle(
                     x + card_w - 68.0,
-                    y2 + 41.0,
+                    y2 + 50.0,
                     self.autostart,
                     Action::ToggleAutostart,
                 );
-                c.line(x + 24.0, y2 + 88.0, card_w - 48.0);
+                c.line(x + 24.0, y2 + 100.0, card_w - 48.0);
                 c.text(
                     x + 24.0,
-                    y2 + 100.0,
+                    y2 + 116.0,
                     "Автоподключение при старте",
                     14.0,
                     TEXT,
@@ -2153,26 +2586,26 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y2 + 121.0,
+                    y2 + 138.0,
                     "Автоматически включать VPN-соединение при запуске программы.",
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.toggle(
                     x + card_w - 68.0,
-                    y2 + 97.0,
+                    y2 + 114.0,
                     self.settings.autoconnect,
                     Action::ToggleAutoconnect,
                 );
 
                 // Card 3: PIN Protection
-                let y3 = 577.0 - scroll_y;
-                c.card(x, y3, card_w, 70.0);
+                let y3 = 656.0 - scroll_y;
+                c.card(x, y3, card_w, 86.0);
                 let pin_active = self.settings.pin_code.is_some();
                 c.text(
                     x + 24.0,
-                    y3 + 15.0,
+                    y3 + 22.0,
                     "Защита настроек PIN-кодом",
                     14.0,
                     TEXT,
@@ -2180,7 +2613,7 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y3 + 39.0,
+                    y3 + 46.0,
                     if !pin_active {
                         "PIN не задан · изменение параметров доступно всем"
                     } else if self.pin_unlocked {
@@ -2188,14 +2621,14 @@ impl App {
                     } else {
                         "Заблокировано · для любых изменений требуется ввести PIN"
                     },
-                    11.0,
+                    12.0,
                     if pin_active { ACCENT } else { MUTED },
                     false,
                 );
                 if !pin_active {
                     c.button(
                         x + card_w - 144.0,
-                        y3 + 16.0,
+                        y3 + 23.0,
                         130.0,
                         "Задать PIN",
                         Action::OpenSetPin,
@@ -2204,7 +2637,7 @@ impl App {
                 } else {
                     c.button(
                         x + card_w - 264.0,
-                        y3 + 16.0,
+                        y3 + 23.0,
                         82.0,
                         "Сменить",
                         Action::OpenSetPin,
@@ -2212,7 +2645,7 @@ impl App {
                     );
                     c.button(
                         x + card_w - 176.0,
-                        y3 + 16.0,
+                        y3 + 23.0,
                         72.0,
                         "Снять",
                         Action::RemovePin,
@@ -2220,7 +2653,7 @@ impl App {
                     );
                     c.button(
                         x + card_w - 98.0,
-                        y3 + 16.0,
+                        y3 + 23.0,
                         84.0,
                         if self.pin_unlocked {
                             "Заблокир."
@@ -2237,11 +2670,11 @@ impl App {
                 }
 
                 // Card 4: Server Selection Policy
-                let y4 = 659.0 - scroll_y;
-                c.card(x, y4, card_w, 70.0);
+                let y4 = 758.0 - scroll_y;
+                c.card(x, y4, card_w, 86.0);
                 c.text(
                     x + 24.0,
-                    y4 + 15.0,
+                    y4 + 22.0,
                     &format!("Выбор сервера: {}", self.settings.policy.label()),
                     14.0,
                     TEXT,
@@ -2249,26 +2682,26 @@ impl App {
                 );
                 c.text(
                     x + 24.0,
-                    y4 + 39.0,
+                    y4 + 46.0,
                     policy_detail(self.settings.policy),
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.icon_button(
                     x + card_w - 52.0,
-                    y4 + 16.0,
+                    y4 + 23.0,
                     14,
                     Action::Policy,
                     "Сменить алгоритм выбора сервера",
                 );
 
                 // Card 5: App Updates (GitHub Releases)
-                let y5 = 741.0 - scroll_y;
-                c.card(x, y5, card_w, 70.0);
+                let y5 = 860.0 - scroll_y;
+                c.card(x, y5, card_w, 86.0);
                 c.text(
                     x + 24.0,
-                    y5 + 15.0,
+                    y5 + 22.0,
                     &format!("Версия приложения: v{}", env!("CARGO_PKG_VERSION")),
                     14.0,
                     TEXT,
@@ -2283,9 +2716,9 @@ impl App {
                 };
                 c.text(
                     x + 24.0,
-                    y5 + 39.0,
+                    y5 + 46.0,
                     &update_sub,
-                    11.0,
+                    12.0,
                     if self.update_available.is_some() {
                         ACCENT
                     } else {
@@ -2296,7 +2729,7 @@ impl App {
                 if let Some(ver) = &self.update_available {
                     c.button(
                         x + card_w - 150.0,
-                        y5 + 16.0,
+                        y5 + 23.0,
                         136.0,
                         &format!("Скачать {ver}"),
                         Action::OpenUpdateLink,
@@ -2305,7 +2738,7 @@ impl App {
                 } else {
                     c.button(
                         x + card_w - 130.0,
-                        y5 + 16.0,
+                        y5 + 23.0,
                         116.0,
                         if self.checking_update {
                             "Проверка…"
@@ -2318,8 +2751,8 @@ impl App {
                 }
 
                 // Card 6: Language
-                let y6 = 823.0 - scroll_y;
-                c.card(x, y6, card_w, 64.0);
+                let y6 = 962.0 - scroll_y;
+                c.card(x, y6, card_w, 80.0);
                 c.text(x + 24.0, y6 + 22.0, "Язык интерфейса:", 14.0, TEXT, true);
                 c.text(
                     x + 162.0,
@@ -2338,27 +2771,28 @@ impl App {
                 );
 
                 // Card 7: Backup & Restore
-                let y7 = 899.0 - scroll_y;
-                c.card(x, y7, card_w, 70.0);
+                let y7 = 1058.0 - scroll_y;
+                c.card(x, y7, card_w, 86.0);
                 c.text(
                     x + 24.0,
-                    y7 + 15.0,
+                    y7 + 22.0,
                     "Резервная копия настроек",
                     14.0,
                     TEXT,
                     true,
                 );
-                c.text(
+                c.fitted_text(
                     x + 24.0,
-                    y7 + 39.0,
+                    y7 + 46.0,
+                    card_w - 280.0,
                     "Экспорт всех параметров, правил и PIN в файл или импорт из него.",
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
                 c.button(
                     x + card_w - 216.0,
-                    y7 + 16.0,
+                    y7 + 23.0,
                     98.0,
                     "Экспорт",
                     Action::ExportSettings,
@@ -2366,7 +2800,7 @@ impl App {
                 );
                 c.button(
                     x + card_w - 108.0,
-                    y7 + 16.0,
+                    y7 + 23.0,
                     98.0,
                     "Импорт",
                     Action::ImportSettings,
@@ -2374,8 +2808,8 @@ impl App {
                 );
 
                 // Bottom notes & actions
-                let gateway_y = 983.0 - scroll_y;
-                c.card(x, gateway_y, card_w, 90.0);
+                let gateway_y = 1160.0 - scroll_y;
+                c.card(x, gateway_y, card_w, 104.0);
                 c.text(
                     x + 24.0,
                     gateway_y + 15.0,
@@ -2388,7 +2822,7 @@ impl App {
                     x + 24.0,
                     gateway_y + 46.0,
                     "Устройства с ключом используют правила этого клиента.",
-                    11.0,
+                    12.0,
                     MUTED,
                     false,
                 );
@@ -2416,7 +2850,7 @@ impl App {
                         false,
                     );
                 }
-                let y8 = 1088.0 - scroll_y;
+                let y8 = 1280.0 - scroll_y;
                 c.text(
                     x,
                     y8 + 8.0,
@@ -2469,11 +2903,12 @@ impl App {
             if self.connected { ACCENT } else { MUTED },
             3.0,
         );
-        c.text(
+        c.fitted_text(
             x + 17.0,
             h - 54.0,
+            width - 34.0,
             &shortened(i18n::tr(language, &self.notice).as_ref(), 105),
-            11.0,
+            12.0,
             MUTED,
             false,
         );
@@ -2510,6 +2945,7 @@ impl App {
             c.rect(0.0, 0.0, w, h, Color::rgba(0, 0, 0, 180), 0.0);
             let mx = (w - 660.0) / 2.0;
             let modal_height = match modal {
+                Modal::ProcessRule if cfg!(target_os = "macos") => 384.0,
                 Modal::Rule | Modal::ProcessRule | Modal::RuRule => 360.0,
                 Modal::ShareQr { .. } | Modal::LanSync { .. } => 420.0,
                 Modal::ProxyIsolationDetails => 360.0,
@@ -2517,7 +2953,106 @@ impl App {
             };
             let my = (h - modal_height) / 2.0;
             c.card(mx, my, 660.0, modal_height);
-            if matches!(modal, Modal::ProxyIsolationDetails) {
+            if let Modal::MacPatchConsent(restore) = modal {
+                c.text(
+                    mx + 28.0,
+                    my + 24.0,
+                    "Изменить бинарник Antigravity?",
+                    21.0,
+                    TEXT,
+                    true,
+                );
+                c.text(mx + 28.0, my + 80.0, "Antigravity и его процессы будут завершены с вашего согласия.\nОригинал сохраняется рядом с бинарником.\nПатч меняет только protobuf-поле и локальную подпись Mach-O.\nAd-hoc подпись не сохраняет доверие к подписи разработчика.\nПри отсутствии прав закройте приложение и используйте CLI-патчер.", 13.0, WARNING, false);
+                c.button(
+                    mx + 28.0,
+                    my + 246.0,
+                    296.0,
+                    if *restore {
+                        "Завершить и восстановить"
+                    } else {
+                        "Завершить и применить"
+                    },
+                    if *restore {
+                        Action::RestoreAntigravityPatches
+                    } else {
+                        Action::ApplyAntigravityPatches
+                    },
+                    true,
+                );
+                c.button(
+                    mx + 336.0,
+                    my + 246.0,
+                    296.0,
+                    "Отмена",
+                    Action::Close,
+                    false,
+                );
+                self.input_rect = None;
+                self.hits = c.hits;
+                return c.b.finish();
+            }
+            if let Modal::RuleDetails(index) = modal {
+                if let Some(rule) = self.settings.rules.get(*index) {
+                    let key = multilink_core::rule_key(rule);
+                    let disabled = self.settings.disabled_rules.contains(&key);
+                    let parts: Vec<_> = rule.split(',').collect();
+                    let target = parts.get(2).copied().unwrap_or("DIRECT");
+                    let route = match target {
+                        "DIRECT" => "Напрямую".to_owned(),
+                        "MULTILINK" => "Через VPN".to_owned(),
+                        _ => multilink_core::server_route_name(target)
+                            .unwrap_or_else(|| target.to_owned()),
+                    };
+                    c.text(
+                        mx + 28.0,
+                        my + 24.0,
+                        "Изменить состояние правила?",
+                        21.0,
+                        TEXT,
+                        true,
+                    );
+                    c.raw_text(
+                        mx + 28.0,
+                        my + 76.0,
+                        &shortened(parts.get(1).copied().unwrap_or(""), 60),
+                        15.0,
+                        TEXT,
+                        true,
+                    );
+                    c.raw_text(
+                        mx + 28.0,
+                        my + 110.0,
+                        &format!("Маршрут: {}", shortened(&route, 55)),
+                        14.0,
+                        ACCENT,
+                        true,
+                    );
+                    c.text(mx + 28.0, my + 148.0, "Выключенное правило сохраняется, но не направляет трафик.\nПосле изменения новые соединения используют актуальные правила.\nVPN останется подключённым.", 13.0, MUTED, false);
+                    c.button(
+                        mx + 28.0,
+                        my + 246.0,
+                        296.0,
+                        if disabled {
+                            "Включить правило"
+                        } else {
+                            "Выключить правило"
+                        },
+                        Action::ToggleRule(*index),
+                        true,
+                    );
+                    c.button(
+                        mx + 336.0,
+                        my + 246.0,
+                        296.0,
+                        "Отмена",
+                        Action::Close,
+                        false,
+                    );
+                }
+                self.input_rect = None;
+                self.hits = c.hits;
+                return c.b.finish();
+            } else if matches!(modal, Modal::ProxyIsolationDetails) {
                 c.text(
                     mx + 28.0,
                     my + 24.0,
@@ -2721,28 +3256,99 @@ impl App {
                 let sx = (w - modal_w) / 2.0;
                 let sy = (h - modal_h) / 2.0;
                 c.card(sx, sy, modal_w, modal_h);
-                let node_name = self.settings.nodes.get(*node_idx).map(|n| n.name.as_str()).unwrap_or("Сервер");
-                c.text(sx + 24.0, sy + 18.0, &format!("Диагностика сервера: {}", shortened(node_name, 35)), 19.0, TEXT, true);
-                c.text(sx + 24.0, sy + 44.0, "Глубокая проверка TLS, задержек и доступности ключевых сервисов", 12.0, MUTED, false);
+                let node_name = self
+                    .settings
+                    .nodes
+                    .get(*node_idx)
+                    .map(|n| n.name.as_str())
+                    .unwrap_or("Сервер");
+                c.text(
+                    sx + 24.0,
+                    sy + 18.0,
+                    &format!("Диагностика сервера: {}", shortened(node_name, 35)),
+                    19.0,
+                    TEXT,
+                    true,
+                );
+                c.text(
+                    sx + 24.0,
+                    sy + 44.0,
+                    "Глубокая проверка TLS, задержек и доступности ключевых сервисов",
+                    12.0,
+                    MUTED,
+                    false,
+                );
 
                 if let Some(node) = self.settings.nodes.get(*node_idx) {
-                    let host = node.proxy.get("server").and_then(|v| v.as_str()).unwrap_or("—");
-                    let port = node.proxy.get("port").and_then(|v| v.as_u64()).map(|p| p.to_string()).unwrap_or_else(|| "—".into());
-                    let ping_str = node.delay.map(|d| format!("{d} ms")).unwrap_or_else(|| "—".into());
+                    let host = node
+                        .proxy
+                        .get("server")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("—");
+                    let port = node
+                        .proxy
+                        .get("port")
+                        .and_then(|v| v.as_u64())
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "—".into());
+                    let ping_str = node
+                        .delay
+                        .map(|d| format!("{d} ms"))
+                        .unwrap_or_else(|| "—".into());
                     let jitter_str = format!("{:.1} ms", node.quality.jitter_ms);
                     let rel_str = format!("{:.0}%", node.quality.reliability * 100.0);
                     let samples_str = format!("{}", node.quality.samples);
 
                     c.rect(sx + 20.0, sy + 66.0, modal_w - 40.0, 48.0, BG, 8.0);
-                    c.b.stroke_rect(LogicalRect::from_xywh(sx + 20.0, sy + 66.0, modal_w - 40.0, 48.0), LINE, 1.0, 8.0);
+                    c.b.stroke_rect(
+                        LogicalRect::from_xywh(sx + 20.0, sy + 66.0, modal_w - 40.0, 48.0),
+                        LINE,
+                        1.0,
+                        8.0,
+                    );
 
-                    c.text(sx + 32.0, sy + 74.0, &format!("Узел: {host}:{port}"), 11.0, MUTED, false);
-                    c.text(sx + 32.0, sy + 90.0, &format!("Пинг: {ping_str} · Jitter: {jitter_str}"), 12.0, ACCENT, true);
+                    c.text(
+                        sx + 32.0,
+                        sy + 74.0,
+                        &format!("Узел: {host}:{port}"),
+                        11.0,
+                        MUTED,
+                        false,
+                    );
+                    c.text(
+                        sx + 32.0,
+                        sy + 90.0,
+                        &format!("Пинг: {ping_str} · Jitter: {jitter_str}"),
+                        12.0,
+                        ACCENT,
+                        true,
+                    );
 
-                    c.text(sx + 250.0, sy + 74.0, "Стабильность канала", 11.0, MUTED, false);
-                    c.text(sx + 250.0, sy + 90.0, &format!("{rel_str} ({samples_str} проверок)"), 12.0, TEXT, true);
+                    c.text(
+                        sx + 250.0,
+                        sy + 74.0,
+                        "Стабильность канала",
+                        11.0,
+                        MUTED,
+                        false,
+                    );
+                    c.text(
+                        sx + 250.0,
+                        sy + 90.0,
+                        &format!("{rel_str} ({samples_str} проверок)"),
+                        12.0,
+                        TEXT,
+                        true,
+                    );
 
-                    c.text(sx + 440.0, sy + 74.0, "История доступности", 11.0, MUTED, false);
+                    c.text(
+                        sx + 440.0,
+                        sy + 74.0,
+                        "История доступности",
+                        11.0,
+                        MUTED,
+                        false,
+                    );
                     c.draw_availability_bars(sx + 440.0, sy + 88.0, node, true);
 
                     c.button(
@@ -2758,15 +3364,38 @@ impl App {
                 // Presets row
                 let current_preset = self.diagnostics_preset;
                 let presets = [
-                    (multilink_mihomo::server_diagnostics::EndpointPreset::All, "Все (8)", 85.0),
-                    (multilink_mihomo::server_diagnostics::EndpointPreset::Antigravity, "Antigravity (5)", 130.0),
-                    (multilink_mihomo::server_diagnostics::EndpointPreset::GoogleApi, "Google API (6)", 130.0),
-                    (multilink_mihomo::server_diagnostics::EndpointPreset::General, "Общий Web (2)", 125.0),
+                    (
+                        multilink_mihomo::server_diagnostics::EndpointPreset::All,
+                        "Все (8)",
+                        85.0,
+                    ),
+                    (
+                        multilink_mihomo::server_diagnostics::EndpointPreset::Antigravity,
+                        "Antigravity (5)",
+                        130.0,
+                    ),
+                    (
+                        multilink_mihomo::server_diagnostics::EndpointPreset::GoogleApi,
+                        "Google API (6)",
+                        130.0,
+                    ),
+                    (
+                        multilink_mihomo::server_diagnostics::EndpointPreset::General,
+                        "Общий Web (2)",
+                        125.0,
+                    ),
                 ];
                 let mut bx = sx + 20.0;
                 for (preset, label, btn_w) in presets {
                     let is_active = current_preset == preset;
-                    c.button(bx, sy + 122.0, btn_w, label, Action::SetDiagnosticsPreset(preset), is_active);
+                    c.button(
+                        bx,
+                        sy + 122.0,
+                        btn_w,
+                        label,
+                        Action::SetDiagnosticsPreset(preset),
+                        is_active,
+                    );
                     bx += btn_w + 10.0;
                 }
 
@@ -2781,26 +3410,63 @@ impl App {
                 c.line(sx + 25.0, ty + 30.0, modal_w - 50.0);
 
                 if self.diagnostics_checking {
-                    c.text(sx + 220.0, ty + 140.0, "Проверка узла (TCP / TLS Handshake)…", 14.0, ACCENT, true);
+                    c.text(
+                        sx + 220.0,
+                        ty + 140.0,
+                        "Проверка узла (TCP / TLS Handshake)…",
+                        14.0,
+                        ACCENT,
+                        true,
+                    );
                 } else if let Some(report) = &self.server_diagnostics {
                     for (idx, ep) in report.endpoints.iter().take(6).enumerate() {
                         let ey = ty + 36.0 + idx as f64 * 46.0;
                         c.text(sx + 35.0, ey + 4.0, ep.name.as_str(), 13.0, TEXT, true);
-                        c.text(sx + 35.0, ey + 22.0, &shortened(&ep.url, 38), 10.0, MUTED, false);
+                        c.text(
+                            sx + 35.0,
+                            ey + 22.0,
+                            &shortened(&ep.url, 38),
+                            10.0,
+                            MUTED,
+                            false,
+                        );
                         c.text(sx + 300.0, ey + 12.0, ep.method.as_str(), 11.0, MUTED, true);
-                        let code_str = ep.status_code.map(|c| c.to_string()).unwrap_or_else(|| "—".into());
+                        let code_str = ep
+                            .status_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "—".into());
                         c.text(sx + 370.0, ey + 12.0, &code_str, 12.0, TEXT, true);
-                        c.text(sx + 440.0, ey + 12.0, &format!("{} ms", ep.latency_ms), 12.0, ACCENT, false);
+                        c.text(
+                            sx + 440.0,
+                            ey + 12.0,
+                            &format!("{} ms", ep.latency_ms),
+                            12.0,
+                            ACCENT,
+                            false,
+                        );
 
                         let (badge_text, badge_color) = match ep.status {
-                            multilink_mihomo::server_diagnostics::EndpointStatus::Ok => ("● Доступен", ACCENT),
-                            multilink_mihomo::server_diagnostics::EndpointStatus::Limited => ("▲ Ограничен", WARNING),
-                            multilink_mihomo::server_diagnostics::EndpointStatus::Failed => ("✕ Ошибка", DANGER),
+                            multilink_mihomo::server_diagnostics::EndpointStatus::Ok => {
+                                ("● Доступен", ACCENT)
+                            }
+                            multilink_mihomo::server_diagnostics::EndpointStatus::Limited => {
+                                ("▲ Ограничен", WARNING)
+                            }
+                            multilink_mihomo::server_diagnostics::EndpointStatus::Failed => {
+                                ("✕ Ошибка", DANGER)
+                            }
                         };
                         c.text(sx + 530.0, ey + 12.0, badge_text, 12.0, badge_color, true);
                     }
                 } else {
-                    c.text(sx + 240.0, ty + 140.0, "Нажмите «Повторить» для запуска", 13.0, MUTED, false);
+                    c.text(
+                        sx + 240.0,
+                        ty + 140.0,
+                        "Нажмите «Повторить» для запуска",
+                        13.0,
+                        MUTED,
+                        false,
+                    );
                 }
 
                 // Bottom summary and buttons
@@ -2813,8 +3479,22 @@ impl App {
                     };
                     c.text(sx + 24.0, bottom_y + 12.0, &exit_text, 11.0, MUTED, false);
                 }
-                c.button(sx + modal_w - 290.0, bottom_y, 140.0, "Повторить ↻", Action::RunServerDiagnostics(*node_idx), false);
-                c.button(sx + modal_w - 140.0, bottom_y, 116.0, "Закрыть", Action::CloseServerDiagnostics, true);
+                c.button(
+                    sx + modal_w - 290.0,
+                    bottom_y,
+                    140.0,
+                    "Повторить ↻",
+                    Action::RunServerDiagnostics(*node_idx),
+                    false,
+                );
+                c.button(
+                    sx + modal_w - 140.0,
+                    bottom_y,
+                    116.0,
+                    "Закрыть",
+                    Action::CloseServerDiagnostics,
+                    true,
+                );
 
                 self.input_rect = None;
                 self.hits = c.hits;
@@ -2827,9 +3507,21 @@ impl App {
                 let sy = (h - modal_h) / 2.0;
 
                 c.rect(sx, sy, modal_w, modal_h, PANEL, 12.0);
-                c.b.stroke_rect(LogicalRect::from_xywh(sx, sy, modal_w, modal_h), LINE, 1.0, 12.0);
+                c.b.stroke_rect(
+                    LogicalRect::from_xywh(sx, sy, modal_w, modal_h),
+                    LINE,
+                    1.0,
+                    12.0,
+                );
 
-                c.text(sx + 24.0, sy + 20.0, "Проверка серверов для Antigravity", 21.0, TEXT, true);
+                c.text(
+                    sx + 24.0,
+                    sy + 20.0,
+                    "Проверка серверов для Antigravity",
+                    21.0,
+                    TEXT,
+                    true,
+                );
                 c.text(
                     sx + 24.0,
                     sy + 46.0,
@@ -2848,7 +3540,14 @@ impl App {
                     1.0,
                     8.0,
                 );
-                c.text(sx + 32.0, tip_y + 8.0, "💡 Важно: Перезапуск Antigravity при смене состояния VPN", 12.0, WARNING, true);
+                c.text(
+                    sx + 32.0,
+                    tip_y + 8.0,
+                    "💡 Важно: Перезапуск Antigravity при смене состояния VPN",
+                    12.0,
+                    WARNING,
+                    true,
+                );
                 c.text(
                     sx + 32.0,
                     tip_y + 24.0,
@@ -2872,7 +3571,11 @@ impl App {
                     sx + 20.0,
                     act_y,
                     165.0,
-                    if self.antigravity_checking_all { "Тестирование… ⟳" } else { "Запустить тест ↻" },
+                    if self.antigravity_checking_all {
+                        "Тестирование… ⟳"
+                    } else {
+                        "Запустить тест ↻"
+                    },
                     Action::RunAntigravityServersCheck,
                     self.antigravity_checking_all,
                 );
@@ -2900,7 +3603,9 @@ impl App {
 
                 let page_size = 5;
                 let total_pages = (eligible.len() + page_size - 1) / page_size;
-                let current_page = self.antigravity_check_page.min(total_pages.saturating_sub(1));
+                let current_page = self
+                    .antigravity_check_page
+                    .min(total_pages.saturating_sub(1));
 
                 if total_pages > 1 {
                     c.text(
@@ -2943,29 +3648,60 @@ impl App {
 
                 // Rows
                 let start_idx = current_page * page_size;
-                for (row_i, (node_idx, node)) in eligible.iter().skip(start_idx).take(page_size).enumerate() {
+                for (row_i, (node_idx, node)) in
+                    eligible.iter().skip(start_idx).take(page_size).enumerate()
+                {
                     let ry = th_y + 24.0 + row_i as f64 * 46.0;
                     c.line(sx + 20.0, ry + 40.0, modal_w - 40.0);
 
                     // Row hit target for right-click single check
                     let row_rect = LogicalRect::from_xywh(sx + 20.0, ry, modal_w - 245.0, 42.0);
-                    c.hits.push((row_rect, Action::SelectAntigravityServer(*node_idx)));
+                    c.hits
+                        .push((row_rect, Action::SelectAntigravityServer(*node_idx)));
 
-                    c.text(sx + 30.0, ry + 12.0, &shortened(&node.name, 22), 14.0, TEXT, true);
+                    c.text(
+                        sx + 30.0,
+                        ry + 12.0,
+                        &shortened(&node.name, 22),
+                        14.0,
+                        TEXT,
+                        true,
+                    );
 
                     let status = self.antigravity_servers_status.get(&node.name);
                     match status {
                         Some(Ok(multilink_mihomo::AntigravityCheck::Responded(code))) => {
                             c.text(sx + 230.0, ry + 12.0, "✓ Доступен", 13.0, ACCENT, true);
-                            c.text(sx + 320.0, ry + 13.0, &format!("HTTP {code}"), 11.0, MUTED, false);
+                            c.text(
+                                sx + 320.0,
+                                ry + 13.0,
+                                &format!("HTTP {code}"),
+                                11.0,
+                                MUTED,
+                                false,
+                            );
                         }
                         Some(Ok(multilink_mihomo::AntigravityCheck::Blocked(code))) => {
                             c.text(sx + 230.0, ry + 12.0, "✗ Заблокирован", 13.0, DANGER, true);
-                            c.text(sx + 340.0, ry + 13.0, &format!("HTTP {code}"), 11.0, MUTED, false);
+                            c.text(
+                                sx + 340.0,
+                                ry + 13.0,
+                                &format!("HTTP {code}"),
+                                11.0,
+                                MUTED,
+                                false,
+                            );
                         }
                         Some(Ok(multilink_mihomo::AntigravityCheck::Inconclusive(code))) => {
                             c.text(sx + 230.0, ry + 12.0, "✗ Не отвечает", 13.0, DANGER, true);
-                            c.text(sx + 330.0, ry + 13.0, &format!("HTTP {code}"), 11.0, MUTED, false);
+                            c.text(
+                                sx + 330.0,
+                                ry + 13.0,
+                                &format!("HTTP {code}"),
+                                11.0,
+                                MUTED,
+                                false,
+                            );
                         }
                         Some(Err(e)) => {
                             c.text(sx + 230.0, ry + 12.0, "✗ Ошибка", 13.0, DANGER, true);
@@ -2975,7 +3711,14 @@ impl App {
                             if self.antigravity_checking_all {
                                 c.text(sx + 230.0, ry + 12.0, "⟳ В очереди…", 12.0, WARNING, false);
                             } else {
-                                c.text(sx + 230.0, ry + 12.0, "— Не проверялся", 12.0, MUTED, false);
+                                c.text(
+                                    sx + 230.0,
+                                    ry + 12.0,
+                                    "— Не проверялся",
+                                    12.0,
+                                    MUTED,
+                                    false,
+                                );
                             }
                         }
                     }
@@ -2991,7 +3734,9 @@ impl App {
                     );
 
                     let target_id = multilink_core::server_route_target(&node.name);
-                    let is_selected = rule_targets.get(self.rule_target).map_or(false, |(id, _)| id == &target_id);
+                    let is_selected = rule_targets
+                        .get(self.rule_target)
+                        .map_or(false, |(id, _)| id == &target_id);
 
                     if is_selected {
                         c.button(
@@ -3310,6 +4055,21 @@ impl App {
                     false,
                 );
             }
+            let process_extra = if process && cfg!(target_os = "macos") {
+                16.0
+            } else {
+                0.0
+            };
+            #[cfg(target_os = "macos")]
+            let selected_app = if process {
+                app_badges.get(self.edit.text().trim())
+            } else {
+                None
+            };
+            #[cfg(target_os = "macos")]
+            let bundle_selected = selected_app.is_some();
+            #[cfg(not(target_os = "macos"))]
+            let bundle_selected = false;
             let field = LogicalRect::from_xywh(
                 mx + 28.0,
                 my + if route_fields { 116.0 } else { 111.0 },
@@ -3328,6 +4088,73 @@ impl App {
                     TEXT,
                     true,
                 );
+            } else if bundle_selected {
+                #[cfg(target_os = "macos")]
+                if let Some(badge) = selected_app {
+                    c.rect(field.left(), field.top(), 604.0, 65.0, BG, 10.0);
+                    c.b.stroke_rect(
+                        LogicalRect::from_xywh(field.left(), field.top(), 604.0, 65.0),
+                        LINE,
+                        1.0,
+                        10.0,
+                    );
+                    if let Some(pixels) = &badge.icon {
+                        c.b.image(
+                            LogicalRect::from_xywh(
+                                field.left() + 14.0,
+                                field.top() + 12.0,
+                                42.0,
+                                42.0,
+                            ),
+                            64,
+                            64,
+                            pixels.clone(),
+                        );
+                    } else {
+                        c.b.icon(
+                            IconId(12),
+                            LogicalRect::from_xywh(
+                                field.left() + 20.0,
+                                field.top() + 19.0,
+                                28.0,
+                                28.0,
+                            ),
+                            ACCENT,
+                        );
+                    }
+                    c.fitted_text(
+                        field.left() + 72.0,
+                        field.top() + 11.0,
+                        420.0,
+                        &badge.name,
+                        16.0,
+                        TEXT,
+                        true,
+                    );
+                    c.text(
+                        field.left() + 72.0,
+                        field.top() + 38.0,
+                        "Приложение и встроенные помощники",
+                        12.0,
+                        MUTED,
+                        false,
+                    );
+                    c.text(
+                        field.left() + 510.0,
+                        field.top() + 24.0,
+                        "Изменить",
+                        12.0,
+                        ACCENT,
+                        true,
+                    );
+                    if !self.busy {
+                        c.hits.push((
+                            LogicalRect::from_xywh(field.left(), field.top(), 604.0, 65.0),
+                            Action::ChooseApplication,
+                        ));
+                    }
+                    self.input_rect = None;
+                }
             } else {
                 self.input_view.paint(
                     &self.edit,
@@ -3349,7 +4176,9 @@ impl App {
                     } else if import {
                         "https://provider.example/subscription/…"
                     } else if process && cfg!(target_os = "macos") {
-                        "Safari или /Applications/…/Contents/MacOS/…"
+                        "Например: Safari или Google Chrome Helper"
+                    } else if process && cfg!(target_os = "linux") {
+                        "firefox или /usr/bin/firefox"
                     } else if process {
                         "program.exe"
                     } else {
@@ -3358,13 +4187,27 @@ impl App {
                     &mut c,
                 );
             }
+            if process && cfg!(target_os = "macos") && !bundle_selected {
+                c.text(
+                    mx + 28.0,
+                    my + 168.0,
+                    "Или выберите программу из папки «Программы».",
+                    11.0,
+                    MUTED,
+                    false,
+                );
+            }
             if !ru {
                 c.button(
                     mx + 28.0,
-                    my + 177.0,
-                    142.0,
+                    my + 177.0 + process_extra,
                     if process && cfg!(target_os = "macos") {
-                        "Выбрать .app…"
+                        224.0
+                    } else {
+                        142.0
+                    },
+                    if process && cfg!(target_os = "macos") {
+                        "Выбрать приложение…"
                     } else {
                         "Вставить"
                     },
@@ -3376,10 +4219,20 @@ impl App {
                     false,
                 );
             }
+            if process && cfg!(target_os = "macos") {
+                c.button(
+                    mx + 264.0,
+                    my + 177.0 + process_extra,
+                    132.0,
+                    "Вручную",
+                    Action::ManualProcess,
+                    false,
+                );
+            }
             if *modal == Modal::Import {
                 c.button(
                     mx + 410.0,
-                    my + 177.0,
+                    my + 177.0 + process_extra,
                     222.0,
                     "Открыть файл…",
                     Action::ImportNodeFile,
@@ -3399,31 +4252,33 @@ impl App {
                 };
                 c.button(
                     mx + 410.0,
-                    my + 177.0,
+                    my + 177.0 + process_extra,
                     222.0,
                     &format!("Маршрут: {display_label} →"),
                     Action::RuleTarget,
                     false,
                 );
             }
-            c.text(
-                mx + if ru { 28.0 } else { 190.0 },
-                my + 188.0,
-                if ru {
-                    "Локальный набор MetaCubeX"
-                } else if cfg!(target_os = "macos") {
-                    "⌘V · ⌘A · Enter · Esc"
-                } else {
-                    "Ctrl+V · Ctrl+A · Enter · Esc"
-                },
-                12.0,
-                MUTED,
-                false,
-            );
+            if !(process && cfg!(target_os = "macos")) {
+                c.text(
+                    mx + if ru { 28.0 } else { 190.0 },
+                    my + 188.0 + process_extra,
+                    if ru {
+                        "Локальный набор MetaCubeX"
+                    } else if cfg!(target_os = "macos") {
+                        "⌘V · ⌘A · Enter · Esc"
+                    } else {
+                        "Ctrl+V · Ctrl+A · Enter · Esc"
+                    },
+                    12.0,
+                    MUTED,
+                    false,
+                );
+            }
             if !import {
                 c.text(
                     mx + 190.0,
-                    my + 225.0,
+                    my + 241.0 + process_extra,
                     &shortened(&self.note_draft.replace(['\n', '\r', '\t'], " "), 48),
                     11.0,
                     MUTED,
@@ -3431,7 +4286,7 @@ impl App {
                 );
                 c.button(
                     mx + 28.0,
-                    my + 216.0,
+                    my + 229.0 + process_extra,
                     142.0,
                     "Заметка…",
                     Action::RuleNote,
@@ -3440,7 +4295,7 @@ impl App {
                 if antigravity {
                     c.button(
                         mx + 180.0,
-                        my + 216.0,
+                        my + 229.0 + process_extra,
                         220.0,
                         if self.antigravity_auto_select {
                             "☑ Автовыбор (HTTP 400)"
@@ -3452,7 +4307,7 @@ impl App {
                     );
                     c.button(
                         mx + 410.0,
-                        my + 216.0,
+                        my + 229.0 + process_extra,
                         222.0,
                         "Проверить регион ☰",
                         Action::OpenAntigravityServersCheck,
@@ -3481,7 +4336,7 @@ impl App {
             }
             c.text(
                 mx + 28.0,
-                my + if import { 229.0 } else { 279.0 },
+                my + if import { 229.0 } else { 279.0 + process_extra },
                 &shortened(
                     i18n::tr(language, &self.notice).as_ref(),
                     if antigravity { 99 } else { 76 },
@@ -3526,7 +4381,7 @@ impl App {
             );
             if self.selecting_target && !import {
                 c.hits.clear();
-                c.card(mx, my, 660.0, 320.0);
+                c.card(mx, my, 660.0, modal_height.max(360.0));
                 c.text(mx + 25.0, my + 16.0, "Выберите маршрут", 20.0, TEXT, true);
                 c.text(
                     mx + 25.0,
@@ -3581,7 +4436,7 @@ impl App {
                             if selected {
                                 SOFT
                             } else {
-                                Color::rgba(32, 40, 50, 255)
+                                Color::rgba(29, 39, 51, 255)
                             },
                             5.0,
                         );
@@ -3630,6 +4485,86 @@ fn policy_detail(policy: multilink_core::Policy) -> &'static str {
         }
     }
 }
+fn search_field(
+    c: &mut Canvas<'_>,
+    edit: &TextEdit,
+    view: &mut InputView,
+    scroll: &mut f64,
+    focused: bool,
+    caret: bool,
+    rect: LogicalRect,
+    placeholder: &str,
+    found: usize,
+    total: usize,
+) -> LogicalRect {
+    c.b.fill_rect(rect, PANEL, 12.0);
+    c.b.stroke_rect(
+        rect,
+        if focused {
+            ACCENT.with_opacity(0.8)
+        } else {
+            LINE
+        },
+        1.0,
+        12.0,
+    );
+    c.b.icon(
+        IconId(22),
+        LogicalRect::from_xywh(rect.left() + 14.0, rect.top() + 12.0, 20.0, 20.0),
+        if focused { ACCENT } else { MUTED },
+    );
+    c.hits.push((rect, Action::FocusSearch));
+    let trailing = if edit.text().is_empty() { 76.0 } else { 154.0 };
+    let input = LogicalRect::from_xywh(
+        rect.left() + 32.0,
+        rect.top() + 1.0,
+        rect.size.width.0 - 32.0 - trailing,
+        42.0,
+    );
+    view.paint(
+        edit,
+        scroll,
+        input,
+        focused,
+        caret,
+        c.hover == Some(Action::FocusSearch),
+        placeholder,
+        c,
+    );
+    if edit.text().is_empty() {
+        c.text(
+            rect.right() - 57.0,
+            rect.top() + 14.0,
+            if cfg!(target_os = "macos") {
+                "⌘ F"
+            } else {
+                "Ctrl F"
+            },
+            11.0,
+            MUTED,
+            false,
+        );
+    } else {
+        c.fitted_text(
+            rect.right() - 143.0,
+            rect.top() + 14.0,
+            88.0,
+            &format!("{found} / {total}"),
+            11.0,
+            MUTED,
+            true,
+        );
+        c.icon_button(
+            rect.right() - 44.0,
+            rect.top() + 2.0,
+            23,
+            Action::ClearSearch,
+            "Очистить поиск",
+        );
+    }
+    input
+}
+
 fn server_list(
     c: &mut Canvas<'_>,
     settings: &Settings,
@@ -3639,8 +4574,34 @@ fn server_list(
     y: f64,
     w: f64,
     h: f64,
+    query: &str,
 ) {
     c.card(x, y, w, h);
+    if !settings.nodes.is_empty()
+        && !settings
+            .nodes
+            .iter()
+            .any(|n| search::node_matches(n, query))
+    {
+        c.text(x + 24.0, y + 28.0, "Ничего не найдено", 20.0, TEXT, true);
+        c.text(
+            x + 24.0,
+            y + 66.0,
+            "Попробуйте другой запрос или очистите поиск.",
+            13.0,
+            MUTED,
+            false,
+        );
+        c.button(
+            x + 24.0,
+            y + 106.0,
+            180.0,
+            "Очистить поиск",
+            Action::ClearSearch,
+            false,
+        );
+        return;
+    }
     if settings.nodes.is_empty() {
         c.rect(x + 24.0, y + 24.0, 42.0, 42.0, SOFT, 11.0);
         c.text(x + 38.0, y + 28.0, "+", 26.0, ACCENT, false);
@@ -3662,7 +4623,7 @@ fn server_list(
         );
         c.button(
             x + 24.0,
-            y + 103.0,
+            y + (h - 64.0).clamp(86.0, 112.0),
             206.0,
             "+ Добавить подписку",
             Action::Import,
@@ -3670,26 +4631,40 @@ fn server_list(
         );
         return;
     }
-    let col_qr = x + w - 58.0;
-    let col_diag = col_qr - 40.0;
-    let col_badge = col_diag - 105.0;
+    let col_qr = x + w - 64.0;
+    let col_diag = col_qr - 48.0;
+    let col_badge = col_diag - 112.0;
     let col_delay = col_badge - 85.0;
 
-    c.text(x + 22.0, y + 14.0, "СЕРВЕР", 10.0, MUTED, true);
+    c.text(x + 24.0, y + 14.0, "СЕРВЕР", 10.0, MUTED, true);
     c.text(col_delay, y + 14.0, "ЗАДЕРЖКА", 10.0, MUTED, true);
     c.text(col_badge, y + 14.0, "СОСТОЯНИЕ", 10.0, MUTED, true);
     c.text(col_diag + 6.0, y + 14.0, "ТЕСТ", 10.0, MUTED, true);
     c.text(col_qr + 9.0, y + 14.0, "QR", 10.0, MUTED, true);
     c.line(x + 18.0, y + 42.0, w - 36.0);
-    let mut order: Vec<_> = settings.nodes.iter().enumerate().collect();
-    if settings.rank_servers {
-        order.sort_by_key(|(_, node)| {
-            (
-                std::cmp::Reverse(node.enabled),
-                std::cmp::Reverse(node.quality.score().unwrap_or(0)),
-            )
-        });
-    }
+    let mut order: Vec<_> = settings
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| search::node_matches(node, query))
+        .collect();
+    order.sort_by_key(|(_, node)| {
+        let availability = if node.delay.is_some() {
+            0
+        } else if node.quality.samples > 0 {
+            2
+        } else {
+            1
+        };
+        (
+            availability,
+            if settings.rank_servers {
+                std::cmp::Reverse(node.quality.score().unwrap_or(0))
+            } else {
+                std::cmp::Reverse(0)
+            },
+        )
+    });
     for (position, (i, node)) in order
         .into_iter()
         .enumerate()
@@ -3727,17 +4702,16 @@ fn server_list(
         );
         let name_clip_w = (col_delay - (x + 68.0) - 12.0).max(10.0);
         c.b.push_clip(LogicalRect::from_xywh(x + 68.0, ry, name_clip_w, 55.0));
-        let name_str = shortened(&node.name, 28);
-        c.raw_text(
+        c.fitted_text(
             x + 68.0,
             ry + 6.0,
-            &name_str,
+            name_clip_w - 52.0,
+            &node.name,
             14.0,
             TEXT,
             true,
         );
-        let name_w = c.text_width(&name_str, 14.0, true).min(name_clip_w - 42.0);
-        c.draw_availability_bars(x + 68.0 + name_w + 10.0, ry + 6.0, node, connected);
+        c.draw_availability_bars(col_delay - 52.0, ry + 6.0, node, connected);
         let is_ru = multilink_core::is_russian_node(node);
         let quality_text = if is_ru {
             "🇷🇺 Локальный RU-узел (прямой доступ / вне пула умного режима)".to_string()
@@ -3780,15 +4754,12 @@ fn server_list(
         } else if connected && node.delay.is_some() {
             ("● Доступен", true, 96.0)
         } else {
-            ("🕒 Ожидание", false, 96.0)
+            ("○ Ожидание", false, 96.0)
         };
-        c.badge_sized(
-            col_badge,
-            ry + 14.0,
-            badge_text,
-            badge_active,
-            badge_w,
-        );
+        c.badge_sized(col_badge, ry + 14.0, badge_text, badge_active, badge_w);
+        if !c.busy {
+            c.hits.push((row, Action::Toggle(i)));
+        }
         c.icon_button(
             col_diag,
             ry + 8.5,
@@ -3803,15 +4774,130 @@ fn server_list(
             Action::ShareNode(i),
             "Поделиться узлом (QR)",
         );
-        if !c.busy {
-            c.hits.push((row, Action::Toggle(i)));
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filtered_actions_retain_original_indices_and_queries_are_separate() {
+        let mut app = App::new(None);
+        app.compact = false;
+        app.page = Page::Servers;
+        app.settings.nodes = multilink_core::parse_subscription("vless://00000000-0000-4000-8000-000000000001@one.invalid:443#One\nvless://00000000-0000-4000-8000-000000000002@two.invalid:443#Two").unwrap();
+        app.search_edits[0].set_text("TWO");
+        app.offset = 999;
+        app.paint(1040.0, 740.0);
+        assert_eq!(app.offset, 0);
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::Toggle(1)));
+        assert!(!app.hits.iter().any(|(_, a)| *a == Action::Toggle(0)));
+        app.settings.rules = vec![
+            "DOMAIN-SUFFIX,one.invalid,DIRECT".into(),
+            "DOMAIN-SUFFIX,two.invalid,MULTILINK".into(),
+        ];
+        app.action(Action::Nav(Page::Routing));
+        app.search_edits[1].set_text("two");
+        app.paint(1040.0, 740.0);
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::RuleDetails(1)));
+        assert!(!app.hits.iter().any(|(_, a)| *a == Action::RuleDetails(0)));
+        app.action(Action::ClearSearch);
+        app.paint(1040.0, 740.0);
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::RuleDetails(0)));
+        assert_eq!(app.search_edits[0].text(), "TWO");
+        assert_eq!(app.settings.rules.len(), 2);
+        app.action(Action::Nav(Page::Servers));
+        app.search_edits[0].set_text("not found");
+        app.paint(1040.0, 740.0);
+        assert!(!app.hits.iter().any(|(_, a)| matches!(a, Action::Toggle(_))));
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::ClearSearch));
+        assert_eq!(app.settings.nodes.len(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bundle_selection_has_a_badge_and_a_manual_fallback() {
+        let path = "/Applications/Example.app";
+        let mut app = App::new(None);
+        app.compact = false;
+        app.page = Page::Routing;
+        app.modal = Some(Modal::ProcessRule);
+        app.edit.set_text(path);
+        app.application_badges.insert(
+            path.into(),
+            Some(macos::ApplicationBadge {
+                name: "Example".into(),
+                icon: None,
+            }),
+        );
+        app.paint(1040.0, 740.0);
+        assert!(app.input_rect.is_none());
+        for action in [Action::ChooseApplication, Action::ManualProcess] {
+            assert!(app
+                .hits
+                .iter()
+                .any(|(rect, a)| *a == action && rect.right() <= 1040.0 && rect.bottom() <= 740.0));
+        }
+        app.action(Action::ManualProcess);
+        app.paint(1040.0, 740.0);
+        assert!(app.input_rect.is_some());
+        assert!(app.edit.text().is_empty());
+        assert!(app.field_focused);
+        let rule = multilink_core::rules_from_input(path, true, "MULTILINK")
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            rule,
+            "PROCESS-PATH-WILDCARD,/Applications/Example.app/Contents/*,MULTILINK"
+        );
+        assert!(multilink_core::process_rule_matches(&rule, "Example Helper", "/Applications/Example.app/Contents/Frameworks/Example Helper.app/Contents/MacOS/Example Helper"));
+    }
+
+    #[test]
+    fn server_action_buttons_win_over_the_row_hit_area() {
+        let mut app = App::new(None);
+        app.compact = false;
+        app.page = Page::Servers;
+        app.settings.nodes = multilink_core::parse_subscription(
+            "vless://00000000-0000-4000-8000-000000000001@example.invalid:443#Long%20server%20name",
+        )
+        .unwrap();
+        app.paint(1040.0, 740.0);
+        for action in [Action::OpenServerDiagnostics(0), Action::ShareNode(0)] {
+            let rect = app.hits.iter().find(|(_, a)| *a == action).unwrap().0;
+            app.pointer = LogicalPoint::new(
+                rect.left() + rect.size.width.0 / 2.0,
+                rect.top() + rect.size.height.0 / 2.0,
+            );
+            assert_eq!(app.action_at_pointer(), Some(action));
+        }
+        app.page = Page::Routing;
+        app.settings.rules = vec![
+            "DOMAIN-SUFFIX,example.invalid,MULTILINK".into(),
+            "RULE-SET,RU-SITES,DIRECT".into(),
+        ];
+        app.settings
+            .disabled_rules
+            .insert(multilink_core::rule_key(&app.settings.rules[1]));
+        app.paint(1040.0, 740.0);
+        for action in [
+            Action::EditRule(1),
+            Action::DeleteRule(1),
+            Action::RuleDetails(1),
+        ] {
+            let rect = app.hits.iter().find(|(_, a)| *a == action).unwrap().0;
+            app.pointer = LogicalPoint::new(
+                rect.left() + rect.size.width.0 / 2.0,
+                rect.top() + rect.size.height.0 / 2.0,
+            );
+            assert_eq!(app.action_at_pointer(), Some(action));
+        }
+        app.page = Page::Settings;
+        app.offset = 999;
+        app.paint(1040.0, 740.0);
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::ClearServers));
+    }
+
     #[test]
     fn large_unicode_paste_has_bounded_layout_and_correct_caret_mapping() {
         let mut edit = TextEdit::new(4 * 1024 * 1024);

@@ -7,6 +7,7 @@ mod lan_sync;
 #[cfg(target_os = "macos")]
 mod macos;
 mod scrolling;
+mod search;
 mod ui;
 #[cfg(windows)]
 fn tray_pixels(logo: &[u8], state: u8) -> Vec<u8> {
@@ -64,10 +65,15 @@ enum Command {
     Save(Settings),
     SaveForRestart(Settings, mpsc::Sender<Result<(), String>>),
     ApplyRouting(Vec<String>, multilink_core::Policy),
+    ApplyRuleState(Settings),
     ApplySettings(Settings),
     Quit,
 }
 enum Update {
+    RuleStateApplied(
+        std::collections::BTreeSet<String>,
+        multilink_mihomo::RoutingChange,
+    ),
     AccessSynced(String, multilink_core::ProfileDocument),
     AccessChecked(u64),
     AccessReady(String, multilink_core::ProfileDocument),
@@ -80,7 +86,9 @@ enum Update {
     AntigravityChecked(String, Result<multilink_mihomo::AntigravityCheck, String>),
     AntigravityCheckAllDone,
     AntigravityPatchesScanned(multilink_core::antigravity_patch::AntigravityPatchReport),
-    AntigravityPatchesApplied(Result<Vec<multilink_core::antigravity_patch::PatchOperationResult>, String>),
+    AntigravityPatchesApplied(
+        Result<Vec<multilink_core::antigravity_patch::PatchOperationResult>, String>,
+    ),
     AntigravityPatchesRestored(Result<(), String>),
     DiagnosticsReportReady(multilink_mihomo::server_diagnostics::ServerDiagnosticReport),
     SaveError,
@@ -124,7 +132,7 @@ struct Connection {
 impl Connection {
     fn start(settings: &Settings) -> Result<Self, String> {
         if settings.tun
-            && !cfg!(target_os = "macos")
+            && cfg!(windows)
             && !multilink_platform::is_elevated()
                 .map_err(|e| format!("Не удалось проверить права Windows: {e}"))?
         {
@@ -306,14 +314,16 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                     .then(|| input.trim().to_owned());
                 let result = if let Some(url) = &url {
                     multilink_core::subscription_url(url).and_then(|_| {
-                        multilink_mihomo::fetch_subscription_full(input.trim(), false)
-                            .and_then(|fetched| {
-                                let mut report = multilink_core::import_subscription(&fetched.body)?;
+                        multilink_mihomo::fetch_subscription_full(input.trim(), false).and_then(
+                            |fetched| {
+                                let mut report =
+                                    multilink_core::import_subscription(&fetched.body)?;
                                 if fetched.expire.is_some() {
                                     report.expires_at = fetched.expire;
                                 }
                                 Ok(report)
-                            })
+                            },
+                        )
                     })
                 } else {
                     multilink_mihomo::expand_lan_link(&input)
@@ -339,6 +349,23 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| multilink_platform::save(&bytes).map_err(|e| e.to_string()));
                 let _ = reply.send(result);
+            }
+            Ok(Command::ApplyRuleState(settings)) => {
+                let result = connection
+                    .as_mut()
+                    .ok_or_else(|| "Подключение уже остановлено".to_owned())
+                    .and_then(|c| {
+                        c.engine.apply_rule_state(
+                            &settings.rules,
+                            &settings.disabled_rules,
+                            settings.policy,
+                        )
+                    });
+                let update = match result {
+                    Ok(change) => Update::RuleStateApplied(settings.disabled_rules, change),
+                    Err(error) => Update::RoutingFailed(error),
+                };
+                let _ = tx.send(update);
             }
             Ok(Command::ApplyRouting(rules, policy)) => {
                 let result = connection
@@ -450,6 +477,8 @@ enum Page {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
+    FocusSearch,
+    ClearSearch,
     Language,
     SelectLanguage(usize),
     HelpSection(usize),
@@ -463,12 +492,15 @@ enum Action {
     Paste,
     CopyProxy,
     ChooseApplication,
+    ManualProcess,
     Policy,
     Toggle(usize),
     EnableAllServers,
     DisableAllServers,
     RankServers,
     DeleteRule(usize),
+    RuleDetails(usize),
+    ToggleRule(usize),
     EditRule(usize),
     RuleNote,
     ImportRoutes,
@@ -535,6 +567,8 @@ enum Action {
 }
 #[derive(Clone, PartialEq, Debug)]
 enum Modal {
+    MacPatchConsent(bool),
+    RuleDetails(usize),
     Language,
     AccessCode,
     Import,
@@ -569,7 +603,15 @@ struct App {
     text: TextSystem,
     renderer: Rgba8Renderer,
     text_cache: ui::TextCache,
+    #[cfg(target_os = "macos")]
+    application_badges:
+        std::collections::HashMap<std::path::PathBuf, Option<macos::ApplicationBadge>>,
     input_view: ui::InputView,
+    search_edits: [TextEdit; 2],
+    search_view: ui::InputView,
+    search_input_rect: Option<LogicalRect>,
+    search_focused: bool,
+    search_scroll: f64,
     input_rect: Option<LogicalRect>,
     field_focused: bool,
     caret_on: bool,
@@ -657,7 +699,8 @@ struct App {
     update_url: Option<String>,
     checking_update: bool,
     antigravity_patches: Option<multilink_core::antigravity_patch::AntigravityPatchReport>,
-    antigravity_selected_patches: std::collections::HashSet<multilink_core::antigravity_patch::ComponentKind>,
+    antigravity_selected_patches:
+        std::collections::HashSet<multilink_core::antigravity_patch::ComponentKind>,
     antigravity_patch_status: Option<String>,
     antigravity_patch_busy: bool,
     antigravity_auto_select: bool,
@@ -666,7 +709,8 @@ struct App {
     server_diagnostics: Option<multilink_mihomo::server_diagnostics::ServerDiagnosticReport>,
     diagnostics_checking: bool,
     diagnostics_preset: multilink_mihomo::server_diagnostics::EndpointPreset,
-    antigravity_servers_status: std::collections::HashMap<String, Result<multilink_mihomo::AntigravityCheck, String>>,
+    antigravity_servers_status:
+        std::collections::HashMap<String, Result<multilink_mihomo::AntigravityCheck, String>>,
     antigravity_checking_all: bool,
     antigravity_check_page: usize,
     antigravity_return_modal: Option<Modal>,
@@ -708,8 +752,8 @@ impl App {
         let updates = self.updates.clone();
         let connected = self.connected;
         std::thread::spawn(move || {
-            let result = multilink_mihomo::fetch_subscription_full(&url, connected)
-                .and_then(|fetched| {
+            let result =
+                multilink_mihomo::fetch_subscription_full(&url, connected).and_then(|fetched| {
                     let mut report = multilink_core::import_subscription(&fetched.body)?;
                     if fetched.expire.is_some() {
                         report.expires_at = fetched.expire;
@@ -801,7 +845,12 @@ impl App {
                         self.logs.push_front(entry);
                     }
                     if let Some(exp) = report.expires_at {
-                        if let Some(s) = self.settings.subscriptions.iter_mut().find(|sub| sub.id == id) {
+                        if let Some(s) = self
+                            .settings
+                            .subscriptions
+                            .iter_mut()
+                            .find(|sub| sub.id == id)
+                        {
                             s.expires_at = Some(exp);
                         }
                     }
@@ -863,9 +912,21 @@ impl App {
             wake,
         };
         #[cfg(not(test))]
+        let preview_mode = std::env::args().any(|arg| arg == "--preview" || arg == "--bench-ui");
+        #[cfg(not(test))]
         let worker_updates = updates.clone();
         #[cfg(not(test))]
-        let worker = std::thread::spawn(move || worker(commands, worker_updates));
+        let worker = std::thread::spawn(move || {
+            if preview_mode {
+                for command in commands {
+                    if matches!(command, Command::Quit) {
+                        break;
+                    }
+                }
+            } else {
+                worker(commands, worker_updates);
+            }
+        });
         // UI unit tests must not persist fixtures into the user's credential store
         // or start networking jobs in the background.
         #[cfg(test)]
@@ -879,13 +940,21 @@ impl App {
         #[cfg(test)]
         let loaded: Result<Settings, String> = Ok(Settings::default());
         #[cfg(not(test))]
-        let loaded = multilink_platform::load()
-            .map_err(|_| "Не удалось открыть защищённые настройки".to_owned())
-            .and_then(|data| match data {
-                Some(data) => serde_json::from_slice::<Settings>(&data)
-                    .map_err(|_| "Файл настроек повреждён; он сохранён на диске".to_owned()),
-                None => Ok(Settings::default()),
-            });
+        let loaded = if preview_mode {
+            Ok(Settings::default())
+        } else {
+            multilink_platform::load()
+                .map_err(|_| "Не удалось открыть защищённые настройки".to_owned())
+                .and_then(|data| match data {
+                    Some(data) => serde_json::from_slice::<Settings>(&data)
+                        .map_err(|_| "Файл настроек повреждён; он сохранён на диске".to_owned()),
+                    None => Ok(Settings::default()),
+                })
+        };
+        #[cfg(target_os = "linux")]
+        if loaded.is_err() {
+            multilink_platform::linux::protect_unread_settings();
+        }
         let (settings, notice) = match loaded {
             Ok(mut s) => {
                 #[cfg(target_os = "macos")]
@@ -893,6 +962,12 @@ impl App {
                     s.tun = true;
                     s.system_proxy = false;
                     s.macos_network_migrated = true;
+                }
+                #[cfg(target_os = "linux")]
+                if !s.linux_network_migrated {
+                    s.tun = true;
+                    s.system_proxy = false;
+                    s.linux_network_migrated = true;
                 }
                 match multilink_core::normalize_direct_rules(&s.rules) {
                     Ok(rules) => {
@@ -929,7 +1004,14 @@ impl App {
             text: TextSystem::new(),
             renderer,
             text_cache: ui::TextCache::default(),
+            #[cfg(target_os = "macos")]
+            application_badges: Default::default(),
             input_view: ui::InputView::default(),
+            search_edits: std::array::from_fn(|_| TextEdit::new(256)),
+            search_view: ui::InputView::search(),
+            search_input_rect: None,
+            search_focused: false,
+            search_scroll: 0.0,
             input_rect: None,
             field_focused: true,
             caret_on: true,
@@ -967,8 +1049,8 @@ impl App {
             tunnel_reachable: None,
             compact: !first_run,
             autostart: autostart_enabled().unwrap_or(false),
-            start_hidden: std::env::args()
-                .any(|arg| arg == "--start-hidden" || arg == "--smoke-tray"),
+            start_hidden: cfg!(any(windows, target_os = "macos"))
+                && std::env::args().any(|arg| arg == "--start-hidden" || arg == "--smoke-tray"),
             restart_pending: false,
             connect_after_restart: false,
             smoke_tray: std::env::args().any(|arg| arg == "--smoke-tray"),
@@ -1035,19 +1117,24 @@ impl App {
         };
         #[cfg(not(test))]
         {
-            let patch_updates = app.updates.clone();
-            std::thread::spawn(move || {
-                let report = multilink_core::antigravity_patch::detect_all_installations();
-                let _ = patch_updates.send(Update::AntigravityPatchesScanned(report));
-            });
+            if !preview_mode && cfg!(any(windows, target_os = "macos")) {
+                let patch_updates = app.updates.clone();
+                std::thread::spawn(move || {
+                    let report = multilink_core::antigravity_patch::detect_all_installations();
+                    let _ = patch_updates.send(Update::AntigravityPatchesScanned(report));
+                });
+            }
         }
         #[cfg(not(test))]
         {
-            let check_updates = app.updates.clone();
-            std::thread::spawn(move || {
-                let res = multilink_mihomo::check_github_release(env!("CARGO_PKG_VERSION"), false);
-                let _ = check_updates.send(Update::UpdateCheckResult(res));
-            });
+            if !preview_mode {
+                let check_updates = app.updates.clone();
+                std::thread::spawn(move || {
+                    let res =
+                        multilink_mihomo::check_github_release(env!("CARGO_PKG_VERSION"), false);
+                    let _ = check_updates.send(Update::UpdateCheckResult(res));
+                });
+            }
         }
         app
     }
@@ -1114,17 +1201,21 @@ impl App {
                 }
                 Update::AntigravityChecked(name, result) => {
                     self.antigravity_checking = false;
-                    self.antigravity_servers_status.insert(name.clone(), result.clone());
+                    self.antigravity_servers_status
+                        .insert(name.clone(), result.clone());
                     let (message, is_fail) = match result {
-                        Ok(multilink_mihomo::AntigravityCheck::Blocked(status)) => {
-                            (format!("Регион заблокирован (HTTP {status}) · {name}"), true)
-                        }
-                        Ok(multilink_mihomo::AntigravityCheck::Responded(status)) => {
-                            (format!("Блокировка региона не обнаружена (HTTP {status}) · {name}"), false)
-                        }
-                        Ok(multilink_mihomo::AntigravityCheck::Inconclusive(status)) => {
-                            (format!("Проверка региона не дала ответа (HTTP {status}) · {name}"), true)
-                        }
+                        Ok(multilink_mihomo::AntigravityCheck::Blocked(status)) => (
+                            format!("Регион заблокирован (HTTP {status}) · {name}"),
+                            true,
+                        ),
+                        Ok(multilink_mihomo::AntigravityCheck::Responded(status)) => (
+                            format!("Блокировка региона не обнаружена (HTTP {status}) · {name}"),
+                            false,
+                        ),
+                        Ok(multilink_mihomo::AntigravityCheck::Inconclusive(status)) => (
+                            format!("Проверка региона не дала ответа (HTTP {status}) · {name}"),
+                            true,
+                        ),
                         Err(error) => (format!("{error} · {name}"), true),
                     };
                     let target_id = multilink_core::server_route_target(&name);
@@ -1133,13 +1224,16 @@ impl App {
                     } else {
                         self.antigravity_failed_nodes.remove(&target_id);
                         if self.antigravity_auto_select {
-                            if let Some(pos) = self.rule_targets().iter().position(|(id, _)| id == &target_id) {
+                            if let Some(pos) = self
+                                .rule_targets()
+                                .iter()
+                                .position(|(id, _)| id == &target_id)
+                            {
                                 self.rule_target = pos;
                             }
                         }
                     }
-                    self.antigravity_result =
-                        Some((target_id, message.clone()));
+                    self.antigravity_result = Some((target_id, message.clone()));
                     self.logs.push_front(message);
                     self.logs.truncate(100);
                 }
@@ -1179,11 +1273,13 @@ impl App {
                     self.antigravity_patch_busy = false;
                     match result {
                         Ok(()) => {
-                            self.antigravity_patch_status = Some("Оригинальные файлы восстановлены из бэкапа".into());
+                            self.antigravity_patch_status =
+                                Some("Оригинальные файлы восстановлены из бэкапа".into());
                             self.notify("Оригинальные файлы успешно восстановлены");
                         }
                         Err(err) => {
-                            self.antigravity_patch_status = Some(format!("Ошибка восстановления: {err}"));
+                            self.antigravity_patch_status =
+                                Some(format!("Ошибка восстановления: {err}"));
                             self.notify(format!("Ошибка восстановления: {err}"));
                         }
                     }
@@ -1295,6 +1391,16 @@ impl App {
                     self.busy = false;
                     self.finish_lan_import(Err(message.clone()));
                     self.notify(message);
+                }
+                Update::RuleStateApplied(disabled, change) => {
+                    self.settings.disabled_rules = disabled;
+                    self.busy = false;
+                    self.modal = None;
+                    self.save();
+                    self.notify(format!(
+                        "Правила обновлены без отключения VPN · новых соединений: {}",
+                        change.closed_connections
+                    ));
                 }
                 Update::RoutingApplied(rules, policy, change) => {
                     self.settings.rules = rules;
@@ -1520,6 +1626,8 @@ impl App {
                     return;
                 }
                 Action::ClearServers
+                | Action::RuleDetails(_)
+                | Action::ToggleRule(_)
                 | Action::DeleteRule(_)
                 | Action::EditRule(_)
                 | Action::AddRule
@@ -1566,12 +1674,19 @@ impl App {
             }
         }
         match action {
+            Action::ManualProcess if !self.busy && self.modal == Some(Modal::ProcessRule) => {
+                self.edit.clear();
+                self.field_focused = true;
+                self.reset_caret();
+                self.redraw();
+            }
             Action::ChooseApplication =>
             {
                 #[cfg(target_os = "macos")]
                 match multilink_platform::application_file_dialog() {
                     Ok(Some(path)) => {
                         self.edit.set_text(&path.to_string_lossy());
+                        self.field_focused = false;
                         self.reset_caret();
                         self.redraw();
                     }
@@ -1629,16 +1744,37 @@ impl App {
                     self.notify("Обновление доступа…");
                 }
             }
+            Action::FocusSearch if self.modal.is_none() => {
+                if self.search_index().is_some() {
+                    self.search_focused = true;
+                    self.reset_caret();
+                }
+            }
+            Action::ClearSearch if self.modal.is_none() => {
+                if let Some(index) = self.search_index() {
+                    self.search_edits[index].clear();
+                    self.offset = 0;
+                    self.search_scroll = 0.0;
+                    self.search_focused = true;
+                    self.reset_caret();
+                }
+            }
             Action::Nav(page) => {
+                self.search_focused = false;
+                self.search_input_rect = None;
+                self.search_scroll = 0.0;
                 self.scroll_bar = None;
                 self.scroll_drag = None;
                 self.page = page;
                 self.offset = 0;
             }
-            Action::OpenAboutSite | Action::OpenGitHub | Action::OpenDonate | Action::OpenTelegram => {
+            Action::OpenAboutSite
+            | Action::OpenGitHub
+            | Action::OpenDonate
+            | Action::OpenTelegram => {
                 let url = match action {
                     Action::OpenGitHub => "https://github.com/vaalimusic/EvertyMultiLink",
-                    Action::OpenDonate => "https://boosty.to/vaali/donate",
+                    Action::OpenDonate => "https://pay.cloudtips.ru/p/8f8f4a60",
                     Action::OpenTelegram => "https://t.me/evertymultilink",
                     _ => "https://desk.everty.ru/opensource",
                 };
@@ -1965,7 +2101,9 @@ impl App {
             Action::Close if !self.busy && self.modal == Some(Modal::AntigravityServersCheck) => {
                 self.action(Action::CloseAntigravityServersCheck);
             }
-            Action::Close if !self.busy && matches!(self.modal, Some(Modal::ServerDiagnostics(_))) => {
+            Action::Close
+                if !self.busy && matches!(self.modal, Some(Modal::ServerDiagnostics(_))) =>
+            {
                 self.action(Action::CloseServerDiagnostics);
             }
             Action::Close if !self.busy => {
@@ -2014,7 +2152,7 @@ impl App {
                 self.edit_scroll = 0.0;
                 self.rule_target = 0;
                 if action == Action::AddAntigravity {
-                    self.edit.set_text(if cfg!(target_os = "macos") {
+                    self.edit.set_text(if cfg!(unix) {
                         "Antigravity"
                     } else {
                         "Antigravity.exe"
@@ -2090,7 +2228,10 @@ impl App {
                     let updates = self.updates.clone();
                     let name = node.name.clone();
                     self.antigravity_servers_status.remove(&name);
-                    self.notify(format!("Проверка Google API: {}…", ui::shortened(&name, 25)));
+                    self.notify(format!(
+                        "Проверка Google API: {}…",
+                        ui::shortened(&name, 25)
+                    ));
                     std::thread::spawn(move || {
                         let res = multilink_mihomo::check_antigravity(&node);
                         let _ = updates.send(Update::AntigravityChecked(name, res));
@@ -2125,7 +2266,11 @@ impl App {
             Action::SelectAntigravityServer(node_idx) => {
                 if let Some(node) = self.settings.nodes.get(node_idx) {
                     let target_id = multilink_core::server_route_target(&node.name);
-                    if let Some(pos) = self.rule_targets().iter().position(|(id, _)| id == &target_id) {
+                    if let Some(pos) = self
+                        .rule_targets()
+                        .iter()
+                        .position(|(id, _)| id == &target_id)
+                    {
                         self.rule_target = pos;
                     }
                     self.modal = self.antigravity_return_modal.take();
@@ -2147,13 +2292,19 @@ impl App {
                         std::thread::spawn(move || {
                             for node in enabled_nodes {
                                 if let Ok(res) = multilink_mihomo::check_antigravity(&node) {
-                                    if matches!(res, multilink_mihomo::AntigravityCheck::Responded(_)) {
-                                        let _ = updates.send(Update::AntigravityChecked(node.name, Ok(res)));
+                                    if matches!(
+                                        res,
+                                        multilink_mihomo::AntigravityCheck::Responded(_)
+                                    ) {
+                                        let _ = updates
+                                            .send(Update::AntigravityChecked(node.name, Ok(res)));
                                         return;
                                     }
                                 }
                             }
-                            let _ = updates.send(Update::Notice("Не найден сервер с доступным Google API".into()));
+                            let _ = updates.send(Update::Notice(
+                                "Не найден сервер с доступным Google API".into(),
+                            ));
                         });
                     }
                 }
@@ -2182,21 +2333,40 @@ impl App {
                 }
             }
             Action::ApplyAntigravityPatches => {
+                #[cfg(target_os = "macos")]
+                {
+                    if self.modal != Some(Modal::MacPatchConsent(false)) {
+                        self.modal = Some(Modal::MacPatchConsent(false));
+                        return;
+                    }
+                    self.modal = None;
+                }
                 if !self.antigravity_patch_busy {
-                    let selected: Vec<_> = self.antigravity_selected_patches.iter().copied().collect();
+                    let selected: Vec<_> =
+                        self.antigravity_selected_patches.iter().copied().collect();
                     if selected.is_empty() {
                         self.notify("Выберите хотя бы один компонент для применения патча");
                     } else {
                         self.antigravity_patch_busy = true;
                         let updates = self.updates.clone();
                         std::thread::spawn(move || {
-                            let result = multilink_core::antigravity_patch::apply_selected_patches(&selected);
+                            let result = multilink_core::antigravity_patch::apply_selected_patches(
+                                &selected,
+                            );
                             let _ = updates.send(Update::AntigravityPatchesApplied(result));
                         });
                     }
                 }
             }
             Action::RestoreAntigravityPatches => {
+                #[cfg(target_os = "macos")]
+                {
+                    if self.modal != Some(Modal::MacPatchConsent(true)) {
+                        self.modal = Some(Modal::MacPatchConsent(true));
+                        return;
+                    }
+                    self.modal = None;
+                }
                 if !self.antigravity_patch_busy {
                     self.antigravity_patch_busy = true;
                     let updates = self.updates.clone();
@@ -2212,13 +2382,28 @@ impl App {
                     let name = node.name.clone();
                     self.notify(format!("Пинг узла: {}…", ui::shortened(&name, 25)));
                     std::thread::spawn(move || {
-                        let host = node.proxy.get("server").and_then(|v| v.as_str()).unwrap_or("");
-                        let port = node.proxy.get("port").and_then(|v| v.as_u64()).unwrap_or(443) as u16;
+                        let host = node
+                            .proxy
+                            .get("server")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let port = node
+                            .proxy
+                            .get("port")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(443) as u16;
                         let target = format!("{host}:{port}");
                         let start = Instant::now();
-                        let rtt = if let Ok(mut addrs) = std::net::ToSocketAddrs::to_socket_addrs(&target.as_str()) {
+                        let rtt = if let Ok(mut addrs) =
+                            std::net::ToSocketAddrs::to_socket_addrs(&target.as_str())
+                        {
                             if let Some(addr) = addrs.next() {
-                                if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(2500)).is_ok() {
+                                if std::net::TcpStream::connect_timeout(
+                                    &addr,
+                                    Duration::from_millis(2500),
+                                )
+                                .is_ok()
+                                {
                                     Some(start.elapsed().as_millis() as u64)
                                 } else {
                                     None
@@ -2256,13 +2441,16 @@ impl App {
                         let preset = self.diagnostics_preset;
                         let updates = self.updates.clone();
                         std::thread::spawn(move || {
-                            let report = multilink_mihomo::server_diagnostics::run_node_diagnostics(&node, preset);
+                            let report = multilink_mihomo::server_diagnostics::run_node_diagnostics(
+                                &node, preset,
+                            );
                             match report {
                                 Ok(rep) => {
                                     let _ = updates.send(Update::DiagnosticsReportReady(rep));
                                 }
                                 Err(err) => {
-                                    let _ = updates.send(Update::Notice(format!("Ошибка диагностики: {err}")));
+                                    let _ = updates
+                                        .send(Update::Notice(format!("Ошибка диагностики: {err}")));
                                 }
                             }
                         });
@@ -2271,6 +2459,35 @@ impl App {
             }
             Action::Import | Action::AddRule | Action::AddRuDomains | Action::AddProcessRule => {
                 self.notify("Отключитесь перед изменением конфигурации")
+            }
+            Action::RuleDetails(index) if !self.busy => {
+                if self.settings.rules.get(index).is_some() {
+                    self.modal = Some(Modal::RuleDetails(index));
+                }
+            }
+            Action::ToggleRule(index) if !self.busy => {
+                let members = self.rule_members(index);
+                if members.is_empty() {
+                    return;
+                }
+                let mut candidate = self.settings.clone();
+                let disable = !candidate.disabled_rules.contains(&members[0]);
+                for key in members {
+                    if disable {
+                        candidate.disabled_rules.insert(key);
+                    } else {
+                        candidate.disabled_rules.remove(&key);
+                    }
+                }
+                if self.connected {
+                    if self.tx.send(Command::ApplyRuleState(candidate)).is_ok() {
+                        self.busy = true;
+                    }
+                } else {
+                    self.settings.disabled_rules = candidate.disabled_rules;
+                    self.modal = None;
+                    self.save();
+                }
             }
             Action::EditRule(index) if !self.busy => {
                 if let Some(rule) = self.settings.rules.get(index).cloned() {
@@ -2423,9 +2640,7 @@ impl App {
                         let text = self.edit.text().trim();
                         if multilink_core::is_node_uri(text) {
                             self.busy = true;
-                            let _ = self
-                                .tx
-                                .send(Command::Import(text.to_owned(), None));
+                            let _ = self.tx.send(Command::Import(text.to_owned(), None));
                             self.modal = None;
                             self.notify("Обнаружен одиночный узел — добавлен в список серверов");
                         } else {
@@ -2567,13 +2782,15 @@ impl App {
                     | Some(Modal::LanSync { .. })
                     | Some(Modal::ServerDiagnostics(_))
                     | Some(Modal::AntigravityServersCheck)
+                    | Some(Modal::MacPatchConsent(_))
+                    | Some(Modal::RuleDetails(_))
                     | Some(Modal::ProxyIsolationDetails)
                     | None => {}
                 }
             }
             Action::Submit => {}
             Action::Connect if !self.busy => {
-                if !self.connected && self.settings.tun && !cfg!(target_os = "macos") {
+                if !self.connected && self.settings.tun && cfg!(windows) {
                     match multilink_platform::is_elevated() {
                         Ok(false) => {
                             self.request_elevated_restart(true);
@@ -2604,7 +2821,7 @@ impl App {
             }
             Action::ToggleTun if !self.connected && !self.busy => {
                 self.settings.tun = !self.settings.tun;
-                if self.settings.tun && !cfg!(target_os = "macos") {
+                if self.settings.tun && cfg!(windows) {
                     match multilink_platform::is_elevated() {
                         Ok(false) => {
                             if !self.request_elevated_restart(false) {
@@ -2867,6 +3084,12 @@ impl App {
         }
     }
     fn commit_route_notes(&mut self) {
+        self.settings.disabled_rules.retain(|key| {
+            self.settings
+                .rules
+                .iter()
+                .any(|r| multilink_core::rule_key(r) == *key)
+        });
         if let Some(notes) = self.pending_notes.take() {
             self.settings.rule_notes = notes;
         }
@@ -3068,6 +3291,8 @@ impl App {
         options
     }
     fn set_compact(&mut self, compact: bool) {
+        self.search_focused = false;
+        self.search_input_rect = None;
         self.scroll_bar = None;
         self.scroll_drag = None;
         self.compact = compact;
@@ -3098,6 +3323,101 @@ impl App {
             let _ = w.request_inner_size(winit::dpi::LogicalSize::new(width, height));
             w.request_redraw();
         }
+    }
+    fn search_index(&self) -> Option<usize> {
+        match self.page {
+            Page::Servers => Some(0),
+            Page::Routing if !self.show_antigravity_patches => Some(1),
+            _ => None,
+        }
+    }
+    fn search_key(
+        &mut self,
+        logical: &WKey,
+        physical: winit::keyboard::PhysicalKey,
+        text: Option<&str>,
+    ) -> bool {
+        if self.modal.is_some() || self.compact {
+            return false;
+        }
+        let Some(index) = self.search_index() else {
+            return false;
+        };
+        let shortcut = self.modifiers.control_key()
+            || (cfg!(target_os = "macos") && self.modifiers.super_key());
+        if shortcut && matches!(logical, WKey::Character(c) if c.eq_ignore_ascii_case("f")) {
+            self.search_focused = true;
+            self.search_edits[index].select_all();
+            return true;
+        }
+        if !self.search_focused {
+            return false;
+        }
+        if *logical == WKey::Named(NamedKey::Escape) {
+            if self.search_edits[index].text().is_empty() {
+                self.search_focused = false;
+            } else {
+                self.search_edits[index].clear();
+                self.offset = 0;
+                self.search_scroll = 0.0;
+            }
+            return true;
+        }
+        if matches!(logical, WKey::Named(NamedKey::Enter | NamedKey::Tab)) {
+            self.search_focused = false;
+            return true;
+        }
+        let old = self.search_edits[index].text().to_owned();
+        if shortcut {
+            match logical {
+                WKey::Character(c) if c.eq_ignore_ascii_case("a") => {
+                    self.search_edits[index].select_all()
+                }
+                WKey::Character(c) if c.eq_ignore_ascii_case("v") => {
+                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                        if let Ok(text) = clipboard.get_text() {
+                            self.search_edits[index].insert(&text);
+                        }
+                    }
+                }
+                WKey::Character(c)
+                    if c.eq_ignore_ascii_case("c") || c.eq_ignore_ascii_case("x") =>
+                {
+                    if let Some(selected) =
+                        self.search_edits[index].selected_text().map(str::to_owned)
+                    {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            if clipboard.set_text(selected).is_ok() && c.eq_ignore_ascii_case("x") {
+                                self.search_edits[index].backspace(false);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(key) = everty_ui::platform::winit::key(logical, physical) {
+                        if !self.search_edits[index]
+                            .handle_key(key, everty_ui::platform::winit::modifiers(self.modifiers))
+                        {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        } else if let Some(key) = everty_ui::platform::winit::key(logical, physical) {
+            let handled = self.search_edits[index]
+                .handle_key(key, everty_ui::platform::winit::modifiers(self.modifiers));
+            if !handled && !self.modifiers.alt_key() && !self.modifiers.super_key() {
+                if let Some(text) = text {
+                    self.search_edits[index].insert(text);
+                }
+            }
+        }
+        if self.search_edits[index].text() != old {
+            self.offset = 0;
+        }
+        true
     }
     fn reset_caret(&mut self) {
         self.caret_on = true;
@@ -3483,7 +3803,9 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
-        if self.modal.is_some() && self.field_focused && !self.busy {
+        if (self.modal.is_some() && self.field_focused && !self.busy)
+            || (self.modal.is_none() && self.search_focused && self.search_index().is_some())
+        {
             if Instant::now() >= self.next_caret {
                 self.caret_on = !self.caret_on;
                 self.next_caret = Instant::now() + Duration::from_millis(500);
@@ -3543,7 +3865,10 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .map(|w| w.scale_factor())
                     .unwrap_or(1.0);
-                let old_field = self.input_rect.is_some_and(|r| r.contains(self.pointer));
+                let old_field = self.input_rect.is_some_and(|r| r.contains(self.pointer))
+                    || self
+                        .search_input_rect
+                        .is_some_and(|r| r.contains(self.pointer));
                 self.pointer = LogicalPoint::new(position.x / scale, position.y / scale);
                 if let (Some(grab), Some(bar)) = (self.scroll_drag, self.scroll_bar) {
                     self.offset = bar.offset_at(self.pointer.y.0 - grab);
@@ -3558,7 +3883,10 @@ impl ApplicationHandler for App {
                     self.hover = hover;
                     self.redraw();
                 }
-                let field = self.input_rect.is_some_and(|r| r.contains(self.pointer));
+                let field = self.input_rect.is_some_and(|r| r.contains(self.pointer))
+                    || self
+                        .search_input_rect
+                        .is_some_and(|r| r.contains(self.pointer));
                 if field != old_field {
                     self.redraw();
                 }
@@ -3585,11 +3913,7 @@ impl ApplicationHandler for App {
                 self.pressed = None;
                 self.redraw();
             }
-            WindowEvent::MouseInput {
-                state,
-                button,
-                ..
-            } => {
+            WindowEvent::MouseInput { state, button, .. } => {
                 self.redraw();
                 if button == WMouse::Right {
                     if state == ElementState::Released {
@@ -3627,6 +3951,26 @@ impl ApplicationHandler for App {
                             return;
                         }
                         self.pressed = self.action_at_pointer();
+                        if self.modal.is_none() {
+                            if let Some((index, rect)) = self
+                                .search_index()
+                                .zip(self.search_input_rect)
+                                .filter(|(_, r)| r.contains(self.pointer))
+                            {
+                                self.search_focused = true;
+                                let caret = self.search_view.index_at(
+                                    self.pointer.x.0 - rect.left() - 14.0 + self.search_scroll,
+                                );
+                                self.search_edits[index]
+                                    .set_caret(caret, self.modifiers.shift_key());
+                                self.reset_caret();
+                            } else if !matches!(
+                                self.pressed,
+                                Some(Action::FocusSearch | Action::ClearSearch)
+                            ) {
+                                self.search_focused = false;
+                            }
+                        }
                         if let Some(rect) = self.input_rect.filter(|r| r.contains(self.pointer)) {
                             self.field_focused = true;
                             let index = self
@@ -3664,6 +4008,15 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text))
+                if self.modal.is_none() && self.search_focused && self.search_index().is_some() =>
+            {
+                let index = self.search_index().unwrap();
+                self.search_edits[index].insert(&text);
+                self.offset = 0;
+                self.reset_caret();
+                self.redraw();
+            }
+            WindowEvent::Ime(Ime::Commit(text))
                 if self.modal.is_some()
                     && self.modal != Some(Modal::RuRule)
                     && !self.selecting_target
@@ -3684,6 +4037,13 @@ impl ApplicationHandler for App {
                     )
                 {
                     self.action(Action::Connect);
+                    return;
+                }
+                if self.search_key(
+                    &event.logical_key,
+                    event.physical_key,
+                    event.text.as_deref(),
+                ) {
                     return;
                 }
                 if event.logical_key == WKey::Named(NamedKey::Escape) {
@@ -3785,6 +4145,21 @@ fn main() {
         return;
     }
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(target_os = "linux")]
+    let _instance = if args
+        .iter()
+        .any(|arg| arg == "--preview" || arg == "--bench-ui")
+    {
+        None
+    } else {
+        match multilink_platform::linux::instance_lock() {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                eprintln!("Everty MultiLink: {error}");
+                return;
+            }
+        }
+    };
     #[cfg(target_os = "macos")]
     if args.iter().any(|arg| arg == "--smoke-macos-child-watchdog") {
         let mut child = std::process::Command::new("/bin/sleep")
@@ -3940,6 +4315,7 @@ fn main() {
     }
     if let Some(i) = args.iter().position(|s| s == "--preview") {
         app.compact = false;
+        app.notice = "Предпросмотр интерфейса · без подключения к сети".into();
         if let Some(page) = args.get(i + 2) {
             app.compact = page == "compact" || page == "compact-tun";
             if page == "compact-tun" {
@@ -3960,6 +4336,101 @@ fn main() {
                 "statistics" => Page::Statistics,
                 _ => Page::Dashboard,
             };
+            if ["patches", "patches-backup"].contains(&page.as_str()) {
+                app.page = Page::Routing;
+                app.show_antigravity_patches = true;
+                let has_backup = page == "patches-backup";
+                use multilink_core::antigravity_patch::*;
+                app.antigravity_patches = Some(AntigravityPatchReport {
+                    components: [
+                        ComponentKind::Desktop,
+                        ComponentKind::Ide,
+                        ComponentKind::Cli,
+                    ]
+                    .into_iter()
+                    .map(|kind| ComponentStatusReport {
+                        kind,
+                        name: kind.label().into(),
+                        files: Vec::new(),
+                        state: PatchState::NotPatched,
+                        has_backup,
+                    })
+                    .collect(),
+                    has_backup,
+                });
+                app.antigravity_selected_patches
+                    .insert(ComponentKind::Desktop);
+            }
+            if page == "application-rules" {
+                app.page = Page::Routing;
+                app.settings.rules = vec![
+                    "PROCESS-PATH-WILDCARD,/Applications/Google Chrome.app/Contents/*,MULTILINK"
+                        .into(),
+                    "PROCESS-PATH-WILDCARD,/Applications/Antigravity.app/Contents/*,MULTILINK"
+                        .into(),
+                ];
+                app.settings
+                    .disabled_rules
+                    .insert(multilink_core::rule_key(&app.settings.rules[1]));
+            }
+            if ["application-rule", "application-manual"].contains(&page.as_str()) {
+                app.page = Page::Routing;
+                app.modal = Some(Modal::ProcessRule);
+                if page == "application-rule" {
+                    app.edit.set_text("/Applications/Google Chrome.app");
+                }
+                app.field_focused = page == "application-manual";
+            }
+            if ["search-servers", "search-empty", "search-rules"].contains(&page.as_str()) {
+                app.page = if page == "search-rules" {
+                    Page::Routing
+                } else {
+                    Page::Servers
+                };
+                app.settings.nodes = multilink_core::parse_subscription("vless://00000000-0000-4000-8000-000000000001@de.example.invalid:443#Germany%20DE\nvless://00000000-0000-4000-8000-000000000002@us.example.invalid:8443#USA%20US").unwrap();
+                app.settings.rules = vec![
+                    "DOMAIN-SUFFIX,work.example,MULTILINK".into(),
+                    "DOMAIN-SUFFIX,disabled.example,DIRECT".into(),
+                    "RULE-SET,RU-SITES,DIRECT".into(),
+                ];
+                app.settings
+                    .disabled_rules
+                    .insert(multilink_core::rule_key(&app.settings.rules[1]));
+                app.search_edits[0].set_text(if page == "search-empty" {
+                    "nonexistent"
+                } else {
+                    "Germany"
+                });
+                app.search_edits[1].set_text("выключено");
+                app.search_focused = true;
+                app.notice = "Тестовые данные · без подключения к сети".into();
+            }
+            if page == "rules-list" {
+                app.page = Page::Routing;
+                app.settings.rules = vec![
+                    "DOMAIN-SUFFIX,example.com,MULTILINK".into(),
+                    "DOMAIN-SUFFIX,disabled.example,DIRECT".into(),
+                    "RULE-SET,RU-SITES,DIRECT".into(),
+                    "IP-CIDR,192.168.0.0/16,DIRECT".into(),
+                    "PROCESS-NAME,Antigravity,MULTILINK".into(),
+                ];
+                app.settings
+                    .disabled_rules
+                    .insert(multilink_core::rule_key(&app.settings.rules[1]));
+                app.settings
+                    .disabled_rules
+                    .insert(multilink_core::rule_key(&app.settings.rules[2]));
+                app.settings.rule_notes.insert(
+                    "DOMAIN-SUFFIX,example.com".into(),
+                    "Рабочий сервис · основное подключение".into(),
+                );
+                app.notice = "Тестовые данные · без подключения к сети".into();
+            }
+            if page == "rule-details" {
+                app.page = Page::Routing;
+                app.settings.rules = vec!["DOMAIN-SUFFIX,example.com,DIRECT".into()];
+                app.modal = Some(Modal::RuleDetails(0));
+            }
             if ["picker", "rule", "ru-modal"].contains(&page.as_str()) {
                 app.page = Page::Routing;
                 app.modal = Some(if page == "ru-modal" {
@@ -4250,13 +4721,11 @@ fn set_autostart(enabled: bool) -> std::io::Result<()> {
 }
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn autostart_enabled() -> std::io::Result<bool> {
-    Ok(false)
+    multilink_platform::linux::autostart_enabled()
 }
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn set_autostart(_: bool) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "Автозапуск поддерживается только в Windows",
-    ))
+fn set_autostart(enabled: bool) -> std::io::Result<()> {
+    multilink_platform::linux::set_autostart(enabled)
 }
 
 #[cfg(all(test, windows))]
@@ -4297,6 +4766,109 @@ mod autostart_tests {
 mod routing_workflow_tests {
     use super::*;
     use multilink_core::Policy;
+    #[test]
+    fn search_keyboard_is_separate_from_pending_rule_edits() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let mut app = App::new(None);
+        app.compact = false;
+        app.page = Page::Servers;
+        app.edit.set_text("pending rule draft");
+        app.search_edits[0].set_text("old query");
+        app.modifiers = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        assert!(app.search_key(
+            &WKey::Character("f".into()),
+            PhysicalKey::Code(KeyCode::KeyF),
+            None
+        ));
+        assert!(app.search_focused);
+        app.modifiers = ModifiersState::empty();
+        assert!(app.search_key(
+            &WKey::Character("Г".into()),
+            PhysicalKey::Code(KeyCode::KeyU),
+            Some("Г")
+        ));
+        assert_eq!(app.search_edits[0].text(), "Г");
+        assert_eq!(app.edit.text(), "pending rule draft");
+        assert!(app.search_key(
+            &WKey::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None
+        ));
+        assert!(app.search_edits[0].text().is_empty());
+        assert!(app.search_focused);
+        app.search_key(
+            &WKey::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None,
+        );
+        assert!(!app.search_focused);
+    }
+
+    #[test]
+    fn rule_toggle_is_atomic_and_keeps_group_members() {
+        let mut app = App::new(None);
+        let (commands, received) = mpsc::channel();
+        app.tx = commands;
+        let (updates, receiver) = mpsc::channel();
+        app.rx = receiver;
+        app.settings.rules = vec![
+            "DOMAIN-SUFFIX,one.invalid,DIRECT".into(),
+            "DOMAIN-SUFFIX,two.invalid,DIRECT".into(),
+        ];
+        let keys: Vec<_> = app
+            .settings
+            .rules
+            .iter()
+            .map(|r| multilink_core::rule_key(r))
+            .collect();
+        app.settings.rule_groups = vec![keys.clone()];
+        app.connected = true;
+        app.action(Action::RuleDetails(0));
+        assert_eq!(app.modal, Some(Modal::RuleDetails(0)));
+        app.paint(1120.0, 780.0);
+        assert!(app
+            .hits
+            .iter()
+            .any(|(_, action)| *action == Action::ToggleRule(0)));
+        app.action(Action::ToggleRule(0));
+        let candidate = match received.recv().unwrap() {
+            Command::ApplyRuleState(s) => s,
+            _ => panic!("expected hot rule update"),
+        };
+        assert!(app.settings.disabled_rules.is_empty());
+        assert!(multilink_core::active_rules(&candidate).is_empty());
+        updates
+            .send(Update::RoutingFailed("reload rejected".into()))
+            .unwrap();
+        app.drain();
+        assert!(app.settings.disabled_rules.is_empty());
+        app.action(Action::ToggleRule(0));
+        let candidate = match received.recv().unwrap() {
+            Command::ApplyRuleState(s) => s,
+            _ => panic!("expected retry"),
+        };
+        updates
+            .send(Update::RuleStateApplied(
+                candidate.disabled_rules,
+                multilink_mihomo::RoutingChange::default(),
+            ))
+            .unwrap();
+        app.drain();
+        assert_eq!(app.settings.rules.len(), 2);
+        assert!(keys
+            .iter()
+            .all(|key| app.settings.disabled_rules.contains(key)));
+        assert!(app.connected);
+        app.connected = false;
+        app.action(Action::ToggleRule(0));
+        assert!(app.settings.disabled_rules.is_empty());
+        assert_eq!(app.settings.rules.len(), 2);
+    }
+
     #[test]
     fn wifi_import_preserves_android_name_expiry_and_disabled_endpoints() {
         let mut app = App::new(None);

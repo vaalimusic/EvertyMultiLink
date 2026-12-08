@@ -136,3 +136,132 @@ pub fn install_menu(app: &App) -> tray_icon::menu::Result<Menu> {
     root.init_for_nsapp();
     Ok(root)
 }
+
+#[derive(Clone)]
+pub struct ApplicationBadge {
+    pub name: String,
+    pub icon: Option<std::sync::Arc<[u8]>>,
+}
+
+/// A bundle rule covers Contents/*; do not disguise an exact executable rule as
+/// a whole-application rule. Both manual executable paths and process names stay text.
+pub fn rule_bundle(value: &str) -> Option<std::path::PathBuf> {
+    let value = value.trim().trim_end_matches('/');
+    let value = value.strip_suffix("/Contents/*").unwrap_or(value);
+    let path = std::path::Path::new(value);
+    (path.is_absolute() && path.extension().is_some_and(|ext| ext == "app"))
+        .then(|| path.to_path_buf())
+}
+
+pub fn badge_for_rule(
+    value: &str,
+    cache: &mut std::collections::HashMap<std::path::PathBuf, Option<ApplicationBadge>>,
+) -> Option<ApplicationBadge> {
+    let path = rule_bundle(value)?;
+    if let Some(badge) = cache.get(&path) {
+        return badge.clone();
+    }
+    let badge = if path.is_dir() {
+        let fallback = path.file_stem()?.to_string_lossy().into_owned();
+        Some(objc2::rc::autoreleasepool(|_| unsafe {
+            use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+            // AppKit runs only on the main UI thread, and the cache stores pixels,
+            // never Objective-C objects. Missing icons fall back to the generic badge.
+            let load = || -> Option<(String, std::sync::Arc<[u8]>)> {
+                objc2::MainThreadMarker::new()?;
+                let cpath = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok()?;
+                let native_path: Retained<AnyObject> =
+                    msg_send![class!(NSString), stringWithUTF8String: cpath.as_ptr()];
+                let mut name = fallback.clone();
+                let bundle: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSBundle), bundleWithPath: &*native_path];
+                if let Some(bundle) = bundle {
+                    for key in [c"CFBundleDisplayName", c"CFBundleName"] {
+                        let native_key: Retained<AnyObject> =
+                            msg_send![class!(NSString), stringWithUTF8String: key.as_ptr()];
+                        let value: Option<Retained<AnyObject>> =
+                            msg_send![&*bundle, objectForInfoDictionaryKey: &*native_key];
+                        if let Some(value) = value {
+                            let string: bool = msg_send![&*value, isKindOfClass: class!(NSString)];
+                            if string {
+                                let utf8: *const std::ffi::c_char = msg_send![&*value, UTF8String];
+                                if !utf8.is_null() {
+                                    let label = std::ffi::CStr::from_ptr(utf8).to_string_lossy();
+                                    if !label.is_empty() {
+                                        name = label.into_owned();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let workspace: Retained<AnyObject> =
+                    msg_send![class!(NSWorkspace), sharedWorkspace];
+                let image: Retained<AnyObject> = msg_send![&*workspace, iconForFile: &*native_path];
+                let tiff: Option<Retained<AnyObject>> = msg_send![&*image, TIFFRepresentation];
+                let rep: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
+                let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+                let png: Option<Retained<AnyObject>> =
+                    msg_send![&*rep?, representationUsingType: 4usize, properties: &*properties];
+                let png = png?;
+                let length: usize = msg_send![&*png, length];
+                let bytes: *const u8 = msg_send![&*png, bytes];
+                if bytes.is_null() || length == 0 || length > 16 * 1024 * 1024 {
+                    return None;
+                }
+                let decoded = image::load_from_memory(std::slice::from_raw_parts(bytes, length))
+                    .ok()?
+                    .to_rgba8();
+                if !decoded.pixels().any(|pixel| pixel[3] > 0) {
+                    return None;
+                }
+                let icon = image::imageops::resize(
+                    &decoded,
+                    64,
+                    64,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                Some((name, std::sync::Arc::from(icon.into_raw())))
+            };
+            match load() {
+                Some((name, icon)) => ApplicationBadge {
+                    name,
+                    icon: Some(icon),
+                },
+                None => ApplicationBadge {
+                    name: fallback,
+                    icon: None,
+                },
+            }
+        }))
+    } else {
+        None
+    };
+    if cache.len() >= 128 {
+        cache.clear();
+    }
+    cache.insert(path, badge.clone());
+    badge
+}
+
+#[cfg(test)]
+mod application_badge_tests {
+    use super::*;
+    #[test]
+    fn bundle_badges_preserve_the_difference_from_exact_process_paths() {
+        let bundle = std::path::PathBuf::from("/Applications/Example.app");
+        assert_eq!(
+            rule_bundle("/Applications/Example.app"),
+            Some(bundle.clone())
+        );
+        assert_eq!(
+            rule_bundle("/Applications/Example.app/Contents/*"),
+            Some(bundle)
+        );
+        assert!(rule_bundle("Example").is_none());
+        assert!(rule_bundle("relative/Example.app").is_none());
+        assert!(rule_bundle("/Applications/Example.app/Contents/MacOS/Example").is_none());
+    }
+}

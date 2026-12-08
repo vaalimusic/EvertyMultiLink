@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (leave empty for auto-generated date tag)'
+        description: 'Release tag (leave empty to use the app version)'
         required: false
         default: ''
 
@@ -66,7 +66,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: android/tun2socks_jni/go.mod
+          cache-dependency-path: android/tun2socks_jni/go.sum
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -76,27 +77,53 @@ jobs:
       - name: Prepare native libraries (Mihomo & Tun2Socks for all ABIs)
         run: |
           python3 android/prepare_libs.py
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64'):
+              for name in ('libmihomo.so', 'libtun2socks.so'):
+                  path = Path('android/app/src/main/jniLibs') / abi / name
+                  assert path.is_file() and path.stat().st_size > 100000, f'Missing native library: {path}'
+          PYTHON
 
-      - name: Decode Android Keystore
+      - name: Decode Android release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/android/app/release.jks"
-          fi
-
-      - name: Build Release APKs
-        env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "Required Android signing secret is missing: $name" >&2
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/everty-release.jks"
+          test -s "$RUNNER_TEMP/everty-release.jks"
+
+      - name: Build signed release APKs
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/everty-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          REQUIRE_RELEASE_SIGNING: 'true'
+        run: |
           cd android
           chmod +x gradlew
-          if [ -f "${{ github.workspace }}/android/app/release.jks" ]; then
-            export KEYSTORE_PATH="${{ github.workspace }}/android/app/release.jks"
-          fi
           ./gradlew assembleRelease
+
+      - name: Verify APK signatures against the release keystore
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/everty-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: bash scripts/verify-android-release.sh
+
+      - name: Remove decoded Android keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/everty-release.jks"
 
       - name: Upload Android APK Artifacts
         uses: actions/upload-artifact@v4
@@ -132,10 +159,45 @@ jobs:
           path: artifacts/macos/*.zip*
           if-no-files-found: error
 
+  build-linux:
+    name: Build Linux x86_64 (DEB and RPM)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Install Linux build and desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev rpm desktop-file-utils libcap2-bin libsecret-tools gnome-keyring zenity xdg-utils xvfb dbus-x11 openbox wmctrl fonts-dejavu-core
+      - name: Build DEB and RPM
+        run: bash installer/build-linux.sh
+      - name: Validate DEB installation and desktop
+        run: |
+          sudo apt-get install -y ./artifacts/linux/*.deb
+          dpkg-deb --info artifacts/linux/*.deb
+          desktop-file-validate /usr/share/applications/ru.everty.multilink.desktop
+          xvfb-run -a dbus-run-session -- bash installer/linux/smoke-session.sh
+      - name: Test Linux code and generated Mihomo configuration
+        env:
+          MULTILINK_MIHOMO: /usr/lib/everty-multilink/mihomo
+        run: cargo test --locked --workspace
+      - name: Validate RPM in Fedora
+        run: |
+          docker run --rm -e GITHUB_ACTIONS=true -v "$PWD:/source:ro" fedora:latest bash /source/installer/linux/smoke-fedora.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages-x86_64
+          path: |
+            artifacts/linux/*.deb*
+            artifacts/linux/*.rpm*
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-android, build-macos]
-    if: always() && !cancelled() && needs.build-windows.result == 'success' && needs.build-android.result == 'success'
+    needs: [build-windows, build-android, build-macos, build-linux]
+    if: always() && !cancelled() && needs.build-windows.result == 'success' && needs.build-android.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -155,32 +217,41 @@ jobs:
 
       - name: Download macOS Artifacts
         uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
           pattern: macos-app-*
           merge-multiple: true
           path: release-assets
 
+      - name: Download Linux Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages-x86_64
+          path: release-assets
+
       - name: Compute SHA-256 Checksums
         run: |
           cd release-assets
-          for file in *.apk *.exe *.zip; do
+          for file in *.apk *.exe *.zip *.deb *.rpm; do
             if [ -f "$file" ] && [ ! -f "${file}.sha256" ]; then
               sha256sum "$file" > "${file}.sha256"
             fi
           done
           ls -la
 
-      - name: Determine Release Tag
-        id: tag
+      - name: Determine release tag
+        env:
+          REQUESTED_TAG: ${{ github.event.inputs.tag_name }}
         run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            echo "TAG_NAME=${{ github.event.inputs.tag_name }}" >> $GITHUB_ENV
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            echo "TAG_NAME=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
+          VERSION=$(python3 -c 'import re; from pathlib import Path; print(re.search(r"^version = \"([^\"]+)\"", Path("crates/multilink-app/Cargo.toml").read_text(), re.M).group(1))')
+          if [ -n "$REQUESTED_TAG" ]; then
+            TAG_NAME="$REQUESTED_TAG"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
           else
-            echo "TAG_NAME=v1.0.0-$(date +'%Y%m%d%H%M')" >> $GITHUB_ENV
+            TAG_NAME="v$VERSION"
           fi
+          test "$TAG_NAME" = "v$VERSION" || { echo "Tag does not match app version" >&2; exit 1; }
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -190,6 +261,8 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+          body_path: docs/releases/1.2.5.md
+          fail_on_unmatched_files: true
           files: |
             release-assets/*
         env:

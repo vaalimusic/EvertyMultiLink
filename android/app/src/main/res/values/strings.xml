@@ -41,7 +41,7 @@
     <string name="sub_days_permanent">Lifetime</string>
 
     <!-- Project & About Links -->
-    <string name="donate_title">Support project on Boosty</string>
+    <string name="donate_title">Support project on CloudTips</string>
     <string name="donate_desc">Help development and support the author ❤️</string>
     <string name="opensource_title">Everty OpenSource</string>
     <string name="opensource_desc">desk.everty.ru/opensource • Open-source ecosystem</string>

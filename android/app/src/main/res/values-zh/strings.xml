@@ -41,7 +41,7 @@
     <string name="sub_days_permanent">永久有效</string>
 
     <!-- Project & About Links -->
-    <string name="donate_title">在 Boosty 上赞助项目</string>
+    <string name="donate_title">在 CloudTips 上赞助项目</string>
     <string name="donate_desc">助力 Everty MultiLink 开发，支持作者 ❤️</string>
     <string name="opensource_title">Everty 开源生态</string>
     <string name="opensource_desc">desk.everty.ru/opensource • 开源项目生态系统</string>

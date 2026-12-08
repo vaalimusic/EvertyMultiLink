@@ -41,7 +41,7 @@
     <string name="sub_days_permanent">Бессрочно</string>
 
     <!-- Project & About Links -->
-    <string name="donate_title">Поддержать проект на Boosty</string>
+    <string name="donate_title">Поддержать проект на CloudTips</string>
     <string name="donate_desc">Помочь разработке Everty MultiLink и поддержать автора ❤️</string>
     <string name="opensource_title">Everty OpenSource</string>
     <string name="opensource_desc">desk.everty.ru/opensource • Экосистема открытых проектов</string>

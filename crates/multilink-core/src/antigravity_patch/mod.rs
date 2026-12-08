@@ -1,6 +1,8 @@
 pub mod backup;
 pub mod detector;
 pub mod discovery;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod patch_manager;
 
 pub use backup::{backup_exists, restore_file, BackupEntry, BackupManifest};
@@ -27,111 +29,145 @@ pub struct AntigravityPatchReport {
 
 pub fn default_backup_dir() -> std::path::PathBuf {
     if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
-        std::path::PathBuf::from(appdata).join("Everty").join("antigravity_backups")
+        std::path::PathBuf::from(appdata)
+            .join("Everty")
+            .join("antigravity_backups")
     } else if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        std::path::PathBuf::from(home).join(".everty").join("antigravity_backups")
+        std::path::PathBuf::from(home)
+            .join(".everty")
+            .join("antigravity_backups")
     } else {
         std::env::temp_dir().join("everty_antigravity_backups")
     }
 }
 
 pub fn detect_all_installations() -> AntigravityPatchReport {
-    let backup_dir = default_backup_dir();
-    let targets = discover_all_targets();
-    let mut desktop_targets = Vec::new();
-    let mut ide_targets = Vec::new();
-    let mut cli_targets = Vec::new();
-
-    for t in targets {
-        match t.kind {
-            ComponentKind::Desktop => desktop_targets.push(t),
-            ComponentKind::Ide => ide_targets.push(t),
-            ComponentKind::Cli => cli_targets.push(t),
-        }
+    #[cfg(target_os = "macos")]
+    {
+        macos::detect()
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let backup_dir = default_backup_dir();
+        let targets = discover_all_targets();
+        let mut desktop_targets = Vec::new();
+        let mut ide_targets = Vec::new();
+        let mut cli_targets = Vec::new();
 
-    let check_group = |kind: ComponentKind, name: &str, group: &[DiscoveredTarget]| -> ComponentStatusReport {
-        if group.is_empty() {
-            return ComponentStatusReport {
+        for t in targets {
+            match t.kind {
+                ComponentKind::Desktop => desktop_targets.push(t),
+                ComponentKind::Ide => ide_targets.push(t),
+                ComponentKind::Cli => cli_targets.push(t),
+            }
+        }
+
+        let check_group = |kind: ComponentKind,
+                           name: &str,
+                           group: &[DiscoveredTarget]|
+         -> ComponentStatusReport {
+            if group.is_empty() {
+                return ComponentStatusReport {
+                    kind,
+                    name: name.to_string(),
+                    files: Vec::new(),
+                    state: PatchState::Unknown,
+                    has_backup: false,
+                };
+            }
+            let mut any_not_patched = false;
+            let mut any_partial = false;
+            let mut any_patched = false;
+            let mut group_has_backup = false;
+            let mut files = Vec::new();
+
+            for t in group {
+                files.push(t.name.clone());
+                let st = detect_status(t, Some(&backup_dir));
+                if backup_exists(&t.path, &backup_dir) {
+                    group_has_backup = true;
+                }
+                match st.state {
+                    PatchState::Patched => any_patched = true,
+                    PatchState::NotPatched => any_not_patched = true,
+                    PatchState::Partial | PatchState::Error => any_partial = true,
+                    PatchState::Unknown | PatchState::NotInstalled => {}
+                }
+            }
+
+            let state = if any_partial {
+                PatchState::Partial
+            } else if any_not_patched {
+                PatchState::NotPatched
+            } else if any_patched {
+                PatchState::Patched
+            } else {
+                PatchState::Unknown
+            };
+
+            ComponentStatusReport {
                 kind,
                 name: name.to_string(),
-                files: Vec::new(),
-                state: PatchState::Unknown,
-                has_backup: false,
-            };
-        }
-        let mut any_not_patched = false;
-        let mut any_partial = false;
-        let mut any_patched = false;
-        let mut group_has_backup = false;
-        let mut files = Vec::new();
-
-        for t in group {
-            files.push(t.name.clone());
-            let st = detect_status(t, Some(&backup_dir));
-            if backup_exists(&t.path, &backup_dir) {
-                group_has_backup = true;
+                files,
+                state,
+                has_backup: group_has_backup,
             }
-            match st.state {
-                PatchState::Patched => any_patched = true,
-                PatchState::NotPatched => any_not_patched = true,
-                PatchState::Partial | PatchState::Error => any_partial = true,
-                PatchState::Unknown | PatchState::NotInstalled => {}
-            }
-        }
-
-        let state = if any_partial {
-            PatchState::Partial
-        } else if any_not_patched {
-            PatchState::NotPatched
-        } else if any_patched {
-            PatchState::Patched
-        } else {
-            PatchState::Unknown
         };
 
-        ComponentStatusReport {
-            kind,
-            name: name.to_string(),
-            files,
-            state,
-            has_backup: group_has_backup,
+        let desktop = check_group(
+            ComponentKind::Desktop,
+            "Antigravity Desktop",
+            &desktop_targets,
+        );
+        let ide = check_group(ComponentKind::Ide, "Antigravity IDE", &ide_targets);
+        let cli = check_group(ComponentKind::Cli, "Antigravity CLI", &cli_targets);
+
+        let has_backup = desktop.has_backup || ide.has_backup || cli.has_backup;
+        AntigravityPatchReport {
+            components: vec![desktop, ide, cli],
+            has_backup,
         }
-    };
-
-    let desktop = check_group(ComponentKind::Desktop, "Antigravity Desktop", &desktop_targets);
-    let ide = check_group(ComponentKind::Ide, "Antigravity IDE", &ide_targets);
-    let cli = check_group(ComponentKind::Cli, "Antigravity CLI", &cli_targets);
-
-    let has_backup = desktop.has_backup || ide.has_backup || cli.has_backup;
-    AntigravityPatchReport {
-        components: vec![desktop, ide, cli],
-        has_backup,
     }
 }
 
-pub fn apply_selected_patches(kinds: &[ComponentKind]) -> Result<Vec<PatchOperationResult>, String> {
-    let backup_dir = default_backup_dir();
-    let targets = discover_all_targets();
-    let mut results = Vec::new();
-    for t in targets {
-        if kinds.contains(&t.kind) {
-            let res = apply_patch(&t, &backup_dir);
-            results.push(res);
-        }
+pub fn apply_selected_patches(
+    kinds: &[ComponentKind],
+) -> Result<Vec<PatchOperationResult>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::apply(kinds)
     }
-    Ok(results)
+    #[cfg(not(target_os = "macos"))]
+    {
+        let backup_dir = default_backup_dir();
+        let targets = discover_all_targets();
+        let mut results = Vec::new();
+        for t in targets {
+            if kinds.contains(&t.kind) {
+                let res = apply_patch(&t, &backup_dir);
+                results.push(res);
+            }
+        }
+        Ok(results)
+    }
 }
 
 pub fn restore_all_backups() -> Result<(), String> {
-    let backup_dir = default_backup_dir();
-    let targets = discover_all_targets();
-    for t in targets {
-        if backup_exists(&t.path, &backup_dir) {
-            restore_file(&t.path, &backup_dir)?;
-        }
+    #[cfg(target_os = "macos")]
+    {
+        macos::restore()
     }
-    Ok(())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let backup_dir = default_backup_dir();
+        let targets = discover_all_targets();
+        for t in targets {
+            if backup_exists(&t.path, &backup_dir) {
+                restore_file(&t.path, &backup_dir)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -141,7 +177,10 @@ mod tests {
 
     #[test]
     fn test_binary_patch_and_restore_cycle() {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let temp_dir = std::env::temp_dir().join(format!("ag_test_{nonce}"));
         fs::create_dir_all(&temp_dir).unwrap();
 
@@ -192,7 +231,10 @@ mod tests {
 
     #[test]
     fn test_js_patch_and_restore_cycle() {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let temp_dir = std::env::temp_dir().join(format!("ag_js_test_{nonce}"));
         fs::create_dir_all(&temp_dir).unwrap();
 

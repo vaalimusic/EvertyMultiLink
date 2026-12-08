@@ -1,6 +1,10 @@
 use std::{io, path::PathBuf};
 mod lan_address;
 pub use lan_address::lan_ipv4;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{handle_watchdog_args, recover_system_proxy, ChildJob, SystemProxyGuard};
 
 pub fn ensure_loopback_port_free(port: u16) -> io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -60,7 +64,7 @@ pub fn open_project_site(url: &str) -> io::Result<()> {
 }
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn open_project_site(url: &str) -> io::Result<()> {
-    Err(io::Error::other(format!("Откройте {url}")))
+    linux::open_url(url)
 }
 
 #[cfg(target_os = "macos")]
@@ -217,13 +221,13 @@ pub fn settings_file_dialog(save: bool) -> io::Result<Option<PathBuf>> {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn routing_file_dialog(_: bool) -> io::Result<Option<PathBuf>> {
-    Err(io::Error::other("Диалог файлов доступен в Windows"))
+pub fn routing_file_dialog(save: bool) -> io::Result<Option<PathBuf>> {
+    linux::file_dialog(save, "routing.yaml")
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn settings_file_dialog(_: bool) -> io::Result<Option<PathBuf>> {
-    Err(io::Error::other("Диалог файлов доступен в Windows"))
+pub fn settings_file_dialog(save: bool) -> io::Result<Option<PathBuf>> {
+    linux::file_dialog(save, "settings.everty.json")
 }
 
 #[cfg(target_os = "macos")]
@@ -426,8 +430,8 @@ pub fn tun_adapter_up(name: &str) -> bool {
     unsafe { GetIfEntry2(&mut row) == 0 && row.OperStatus == IfOperStatusUp }
 }
 #[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn tun_adapter_up(_: &str) -> bool {
-    false
+pub fn tun_adapter_up(name: &str) -> bool {
+    std::path::Path::new("/sys/class/net").join(name).exists()
 }
 #[cfg(target_os = "macos")]
 pub fn tun_adapter_up(name: &str) -> bool {
@@ -455,39 +459,15 @@ mod macos_proxy;
 #[cfg(target_os = "macos")]
 pub use macos_network::SystemProxyGuard;
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub struct SystemProxyGuard;
-#[cfg(all(not(windows), not(target_os = "macos")))]
-impl SystemProxyGuard {
-    pub fn enable(_: u16) -> io::Result<Self> {
-        Err(io::Error::other(
-            "System Proxy пока доступен только в Windows",
-        ))
-    }
-    pub fn restore(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn recover_system_proxy() -> io::Result<bool> {
     Ok(false)
-}
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn handle_watchdog_args() -> bool {
-    false
 }
 #[cfg(target_os = "macos")]
 pub fn handle_watchdog_args() -> bool {
     macos_network::handle_helper_args()
 }
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub struct ChildJob;
-#[cfg(all(not(windows), not(target_os = "macos")))]
-impl ChildJob {
-    pub fn attach(_: &std::process::Child) -> io::Result<Self> {
-        Ok(Self)
-    }
-}
+
 #[cfg(target_os = "macos")]
 pub struct ChildJob {
     _watchdog: Option<std::process::Child>,
@@ -524,7 +504,9 @@ pub fn data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("Library/Application Support/Everty/MultiLink");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::data_dir();
+    #[cfg(windows)]
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -577,14 +559,7 @@ fn crypt(bytes: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
         Ok(result)
     }
 }
-#[cfg(all(not(windows), not(target_os = "macos")))]
-fn crypt(_: &[u8], _: bool) -> io::Result<Vec<u8>> {
-    Err(io::Error::other(
-        "Защищённое хранилище пока реализовано только для Windows",
-    ))
-}
-
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 pub fn save(bytes: &[u8]) -> io::Result<()> {
     let data = crypt(bytes, true)?;
     std::fs::create_dir_all(data_dir())?;
@@ -599,7 +574,7 @@ pub fn save(bytes: &[u8]) -> io::Result<()> {
     }
     std::fs::rename(tmp, path)
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 pub fn load() -> io::Result<Option<Vec<u8>>> {
     let path = data_dir().join("state.dpapi");
     let backup = data_dir().join("state.previous");
@@ -703,3 +678,6 @@ mod tests {
         assert!(super::crypt(&encrypted, false).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+pub use linux::{load, save};

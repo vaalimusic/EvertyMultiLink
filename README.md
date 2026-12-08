@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.2.3-6FE6B4?style=flat-square" alt="Version 1.2.3" />
+  <img src="https://img.shields.io/badge/Version-1.2.5-6FE6B4?style=flat-square" alt="Version 1.2.5" />
   <img src="https://img.shields.io/badge/Language-Rust%20%7C%20Kotlin-DEA584?style=flat-square" alt="Rust &amp; Kotlin" />
   <img src="https://img.shields.io/badge/Platforms-Windows%2010%2F11%20%7C%20Android%20%7C%20Android%20TV-0078D6?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/UI-EvertyUI%20(Zero%20WebView)%20%7C%20Material-green?style=flat-square" alt="UI" />
@@ -15,12 +15,16 @@
 </p>
 
 <p align="center">
-  <a href="#русский">Русский</a> • <a href="#english">English</a> • <a href="https://t.me/evertymultilink">Telegram сообщество</a> • <a href="https://boosty.to/vaali/donate">Поддержать / Donate ❤️</a> • <a href="https://desk.everty.ru/opensource">Everty OpenSource</a>
+  <a href="#русский">Русский</a> • <a href="#english">English</a> • <a href="https://t.me/evertymultilink">Telegram сообщество</a> • <a href="https://pay.cloudtips.ru/p/8f8f4a60">Поддержать / Donate ❤️</a> • <a href="https://desk.everty.ru/opensource">Everty OpenSource</a>
 </p>
 
 <p align="center">
   <img src="assets/preview-showcase.png" alt="Everty MultiLink Ecosystem — Windows, macOS, Android" width="100%" />
 </p>
+
+Linux x86_64 (DEB/RPM) входит в общий выпуск 1.2.5. Сборка и установочные проверки
+пакетов выполняются в GitHub Actions. Работу VPN, DNS и восстановление сети
+необходимо проверять в целевом Linux-окружении. [Установка, сборка и ограничения](docs/linux.md).
 
 ---
 
@@ -34,7 +38,7 @@
 - **Автор проекта:** [Артур Валиев (Arthur Valiev)](https://desk.everty.ru/opensource)
 - **Telegram сообщество:** [https://t.me/evertymultilink](https://t.me/evertymultilink)
 - **Лицензия:** [MIT License](LICENSE)
-- **Поддержать разработку:** [Boosty Donate](https://boosty.to/vaali/donate)
+- **Поддержать разработку:** [CloudTips Donate](https://pay.cloudtips.ru/p/8f8f4a60)
 - **Экосистема проектов:** [https://desk.everty.ru/opensource](https://desk.everty.ru/opensource)
 
 ---
@@ -78,14 +82,14 @@
 
 | Платформа | Формат | Описание |
 | :--- | :--- | :--- |
-| **Windows x64** | `EvertyMultiLink-1.2.3-windows-x64-setup.exe` | Автоматический установщик для Windows 10/11 |
-| **Windows x64** | `EvertyMultiLink-1.2.3-windows-x64-portable.zip` | Портативная версия (не требует установки) |
-| **macOS Apple Silicon** | `EvertyMultiLink-1.2.3-macos-arm64.zip` | Mac с чипами Apple |
-| **macOS Intel** | `EvertyMultiLink-1.2.3-macos-amd64.zip` | Mac с процессорами Intel |
-| **Android (arm64)** | `EvertyMultiLink-1.2.3-arm64-v8a-release.apk` | Смартфоны и современные ТВ-приставки |
-| **Android (armv7)** | `EvertyMultiLink-1.2.3-armeabi-v7a-release.apk` | 32-битные ТВ и старые смартфоны |
-| **Android (x86_64)** | `EvertyMultiLink-1.2.3-x86_64-release.apk` | Эмуляторы Android и устройства Intel/AMD |
-| **Android (Universal)**| `EvertyMultiLink-1.2.3-universal-release.apk` | Универсальный APK для любых Android-устройств |
+| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-setup.exe` | Автоматический установщик для Windows 10/11 |
+| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-portable.zip` | Портативная версия (не требует установки) |
+| **macOS Apple Silicon** | `EvertyMultiLink-1.2.5-macos-arm64.zip` | Mac с чипами Apple |
+| **macOS Intel** | `EvertyMultiLink-1.2.5-macos-amd64.zip` | Mac с процессорами Intel |
+| **Android (arm64)** | `EvertyMultiLink-1.2.5-arm64-v8a-release.apk` | Смартфоны и современные ТВ-приставки |
+| **Android (armv7)** | `EvertyMultiLink-1.2.5-armeabi-v7a-release.apk` | 32-битные ТВ и старые смартфоны |
+| **Android (x86_64)** | `EvertyMultiLink-1.2.5-x86_64-release.apk` | Эмуляторы Android и устройства Intel/AMD |
+| **Android (Universal)**| `EvertyMultiLink-1.2.5-universal-release.apk` | Универсальный APK для любых Android-устройств |
 
 ---
 
@@ -124,7 +128,7 @@ cd android
 
 - **Author:** [Arthur Valiev](https://desk.everty.ru/opensource)
 - **License:** [MIT License](LICENSE)
-- **Support the Author:** [Boosty Donate ❤️](https://boosty.to/vaali/donate)
+- **Support the Author:** [CloudTips Donate ❤️](https://pay.cloudtips.ru/p/8f8f4a60)
 - **Open-Source Ecosystem:** [https://desk.everty.ru/opensource](https://desk.everty.ru/opensource)
 
 ---
@@ -167,14 +171,14 @@ Pre-built binaries and APK packages are available on [GitHub Releases](https://g
 
 | Platform | Package | Description |
 | :--- | :--- | :--- |
-| **Windows x64** | `EvertyMultiLink-1.2.3-windows-x64-setup.exe` | Recommended installer for Windows 10/11 |
-| **Windows x64** | `EvertyMultiLink-1.2.3-windows-x64-portable.zip` | Standalone portable archive |
-| **macOS Apple Silicon** | `EvertyMultiLink-1.2.3-macos-arm64.zip` | Macs with Apple chips |
-| **macOS Intel** | `EvertyMultiLink-1.2.3-macos-amd64.zip` | Intel Macs |
-| **Android (arm64)** | `EvertyMultiLink-1.2.3-arm64-v8a-release.apk` | Modern 64-bit phones and Android TV boxes |
-| **Android (armv7)** | `EvertyMultiLink-1.2.3-armeabi-v7a-release.apk` | 32-bit legacy devices and smart TVs |
-| **Android (x86_64)** | `EvertyMultiLink-1.2.3-x86_64-release.apk` | Android emulators & x86 hardware |
-| **Android (Universal)**| `EvertyMultiLink-1.2.3-universal-release.apk` | Single all-in-one APK for all architectures |
+| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-setup.exe` | Recommended installer for Windows 10/11 |
+| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-portable.zip` | Standalone portable archive |
+| **macOS Apple Silicon** | `EvertyMultiLink-1.2.5-macos-arm64.zip` | Macs with Apple chips |
+| **macOS Intel** | `EvertyMultiLink-1.2.5-macos-amd64.zip` | Intel Macs |
+| **Android (arm64)** | `EvertyMultiLink-1.2.5-arm64-v8a-release.apk` | Modern 64-bit phones and Android TV boxes |
+| **Android (armv7)** | `EvertyMultiLink-1.2.5-armeabi-v7a-release.apk` | 32-bit legacy devices and smart TVs |
+| **Android (x86_64)** | `EvertyMultiLink-1.2.5-x86_64-release.apk` | Android emulators & x86 hardware |
+| **Android (Universal)**| `EvertyMultiLink-1.2.5-universal-release.apk` | Single all-in-one APK for all architectures |
 
 ---
 
@@ -209,7 +213,7 @@ cd android
 - **Author:** [Arthur Valiev](https://desk.everty.ru/opensource)
 - **Telegram Community:** [https://t.me/evertymultilink](https://t.me/evertymultilink)
 - **License:** [MIT License](LICENSE) © 2026 Arthur Valiev.
-- **Donation:** If you enjoy Everty MultiLink, consider supporting development at [Boosty Donate](https://boosty.to/vaali/donate) ❤️.
+- **Donation:** If you enjoy Everty MultiLink, consider supporting development at [CloudTips Donate](https://pay.cloudtips.ru/p/8f8f4a60) ❤️.
 ### Импорт из Amnezia и LAN-хост
 
 В импорте серверов можно открыть файл или вставить текст. Поддерживаются клиентские Xray JSON с исходящим VLESS и файлы WireGuard/AmneziaWG с одним пиром. Файлы `.conf` с секциями `[Interface]` и `[Peer]` импортируются как WireGuard или AmneziaWG. Диапазон `PersistentKeepalive` преобразуется в его среднее целое значение; параметры AmneziaWG v3 сохраняются.
@@ -217,3 +221,13 @@ cd android
 LAN-хост выключен по умолчанию. На Windows и macOS он находится в настройках подключения, на Android в меню «Локальная сеть». Включите его и подключите VPN. Передайте другому устройству в той же сети короткий ключ для поиска или ссылку с IP, если вещание UDP запрещено роутером или брандмауэром. Импортируйте её как сервер и выберите этот сервер на принимающем устройстве.
 
 Трафик между устройствами шифруется и проходит через правила хоста. Правила по имени приложения на хосте не видят имя процесса на другом устройстве. Хост слушает частный IPv4 на TCP/UDP 18992, поиск использует UDP 18993 и не передаёт ключ. При смене IP переподключите хост и импортируйте свежую ссылку. Отключение и повторное включение функции меняет ключ. Для работы на Windows или macOS может потребоваться разрешить Mihomo входящие соединения в локальной сети.
+
+### Правила и macOS-патчер
+
+На десктопе нажатие на строку правила открывает описание маршрута и переключатель.
+Отключённые правила сохраняются; активная конфигурация обновляется без остановки VPN.
+В списке серверов доступные узлы показываются первыми.
+
+Для macOS используется отдельный контекстный Mach-O патчер, для Windows — существующие
+Windows-компоненты. [Инструкция и ограничения macOS-патчера](docs/antigravity-macos.md).
+Самостоятельный офлайн-скрипт: [`scripts/antigravity_patch.py`](scripts/antigravity_patch.py).

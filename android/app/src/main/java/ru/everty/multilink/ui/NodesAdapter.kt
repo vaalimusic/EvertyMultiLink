@@ -19,6 +19,12 @@ class NodesAdapter(
     fun updateNodes(newNodes: List<VpnNode>, newForcedId: String? = forcedNodeId) {
         nodes = newNodes
         forcedNodeId = newForcedId
+        refreshAvailability()
+    }
+
+    fun refreshAvailability() {
+        nodes = nodes.sortedWith(compareBy<VpnNode> { if (it.pingMs > 0) 0 else 1 }
+            .thenBy { if (it.pingMs > 0) it.pingMs else Long.MAX_VALUE })
         notifyDataSetChanged()
     }
 

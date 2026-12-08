@@ -425,3 +425,39 @@ TUN защищает весь Mac. Системный прокси можно и
 Подключено · системный прокси включён	Connected · system proxy enabled	Verbunden · Systemproxy aktiviert	Conectado · proxy del sistema activo	已连接 · 系统代理已启用
 Срок истёк	Expired	Abgelaufen	Vencida	已到期
 Осталось дней: {days}	Days remaining: {days}	Verbleibende Tage: {days}	Días restantes: {days}	剩余天数：{days}
+
+Принять QR	Receive QR	QR empfangen	Recibir QR	接收二维码
++ Добавить	+ Add	+ Hinzufügen	+ Añadir	+ 添加
+Поддержать ↗	Support ↗	Unterstützen ↗	Apoyar ↗	支持 ↗
+Изолировать локальный прокси	Isolate local proxy	Lokalen Proxy isolieren	Aislar proxy local	隔离本地代理
+Ограничить доступ сторонних приложений к SOCKS/HTTP и API.	Restrict other apps from accessing SOCKS/HTTP and the API.	Zugriff anderer Apps auf SOCKS/HTTP und die API begrenzen.	Limitar el acceso de otras apps a SOCKS/HTTP y la API.	限制其他应用访问 SOCKS/HTTP 和 API。
+Подробнее	Learn more	Mehr erfahren	Más información	了解更多
+Отключено	Off	Aus	Desactivado	已关闭
+Обычный трафик напрямую, VPN — только для сайтов/игр из правил.	Normal traffic goes direct; VPN handles sites and games in your rules.	Normaler Verkehr direkt; VPN für Websites und Spiele in den Regeln.	Tráfico normal directo; VPN para sitios y juegos de las reglas.	普通流量直连；规则中的网站和游戏使用 VPN。
+Автоматически включать VPN-соединение при запуске программы.	Connect to the VPN automatically when the app launches.	Beim Start der App automatisch mit dem VPN verbinden.	Conectar a la VPN al iniciar la aplicación.	启动应用时自动连接 VPN。
+Патчи Antigravity	Antigravity patches	Antigravity-Patches	Parches de Antigravity	Antigravity 补丁
+Проверка компонентов и резервные копии.	Component checks and backups.	Komponentenprüfung und Sicherungskopien.	Comprobación de componentes y copias de seguridad.	检查组件和备份。
+ПРАВИЛО	RULE	REGEL	REGLA	规则
+МАРШРУТ	ROUTE	ROUTE	RUTA	路由
+ДЕЙСТВИЯ	ACTIONS	AKTIONEN	ACCIONES	操作
+○ Выключено	○ Disabled	○ Deaktiviert	○ Desactivada	○ 已停用
+● Включено	● Enabled	● Aktiviert	● Activada	● 已启用
+Приложение	Application	Anwendung	Aplicación	应用
+Путь приложения	Application path	Anwendungspfad	Ruta de aplicación	应用路径
+Набор сайтов	Site collection	Website-Sammlung	Conjunto de sitios	网站集合
+Подсеть	Subnet	Subnetz	Subred	子网
+Домен	Domain	Domain	Dominio	域名
+Выбрать приложение…	Choose application…	Anwendung auswählen…	Elegir aplicación…	选择应用…
+Вручную	Manual input	Manuell	Manual	手动输入
+Изменить	Change	Ändern	Cambiar	更改
+Приложение и встроенные помощники	Application and bundled helpers	Anwendung und integrierte Hilfsprozesse	Aplicación y procesos auxiliares incluidos	应用及内置辅助进程
+Или выберите программу из папки «Программы».	Or choose an app from Applications.	Oder eine App aus Programme auswählen.	O elige una app de Aplicaciones.	也可从“应用程序”中选择应用。
+Например: Safari или Google Chrome Helper	For example: Safari or Google Chrome Helper	Zum Beispiel: Safari oder Google Chrome Helper	Por ejemplo: Safari o Google Chrome Helper	例如：Safari 或 Google Chrome Helper
+Поиск по названию, адресу или протоколу	Search by name, address or protocol	Nach Name, Adresse oder Protokoll suchen	Buscar por nombre, dirección o protocolo	按名称、地址或协议搜索
+Поиск по правилу, приложению, заметке или маршруту	Search rules, apps, notes or routes	Regeln, Apps, Notizen oder Routen suchen	Buscar reglas, apps, notas o rutas	搜索规则、应用、备注或路由
+Очистить поиск	Clear search	Suche löschen	Borrar búsqueda	清除搜索
+Ничего не найдено	No results	Keine Ergebnisse	Sin resultados	未找到结果
+Попробуйте другой запрос или очистите поиск.	Try another query or clear the search.	Anderen Suchbegriff verwenden oder die Suche löschen.	Prueba otra consulta o borra la búsqueda.	尝试其他关键词或清除搜索。
+Правило	Rule	Regel	Regla	规则
+Принять серверы по QR / Wi-Fi	Receive servers via QR / Wi-Fi	Server per QR / WLAN empfangen	Recibir servidores por QR / Wi-Fi	通过二维码或 Wi-Fi 接收服务器
+Правило для Antigravity	Antigravity rule	Antigravity-Regel	Regla para Antigravity	Antigravity 规则

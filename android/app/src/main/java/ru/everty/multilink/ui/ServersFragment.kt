@@ -146,12 +146,10 @@ class ServersFragment : Fragment() {
 
             for (node in nodesToTest) {
                 val ping = testTcpPing(node.server, node.port)
-                if (ping > 0) {
-                    node.pingMs = ping
-                    uiHandler.post {
-                        if (_binding != null) {
-                            adapter.notifyDataSetChanged()
-                        }
+                uiHandler.post {
+                    if (_binding != null) {
+                        node.pingMs = ping
+                        adapter.refreshAvailability()
                     }
                 }
             }
@@ -164,7 +162,7 @@ class ServersFragment : Fragment() {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(host, port), 2500)
             }
-            System.currentTimeMillis() - start
+            (System.currentTimeMillis() - start).coerceAtLeast(1L)
         } catch (_: Exception) {
             -1L
         }

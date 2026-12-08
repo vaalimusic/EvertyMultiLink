@@ -1,0 +1,34 @@
+Name: everty-multilink
+Version: @VERSION@
+Release: 1
+Summary: Everty MultiLink VPN desktop client
+License: MIT AND GPL-3.0-only
+URL: https://github.com/vaalimusic/EvertyMultiLink
+Source0: payload.tar.gz
+BuildArch: x86_64
+AutoReqProv: no
+Requires: glibc >= 2.39, libgcc, libstdc++, fontconfig, freetype, libX11, libxcb, libxkbcommon, libxkbcommon-x11, wayland-libs, libsecret, zenity, xdg-utils, libcap
+Requires(post): libcap, coreutils
+
+%description
+Everty MultiLink desktop VPN client with Mihomo, subscription import and routing.
+The desktop runs unprivileged. Only the bundled core receives network capabilities.
+
+%prep
+%build
+%install
+mkdir -p %{buildroot}
+tar -xzf %{SOURCE0} -C %{buildroot}
+
+%post
+chown root:root /usr/lib/everty-multilink/mihomo
+chmod 0755 /usr/lib/everty-multilink/mihomo
+/sbin/setcap cap_net_admin,cap_net_raw+ep /usr/lib/everty-multilink/mihomo || exit 1
+
+%files
+%defattr(-,root,root,-)
+/usr/bin/everty-multilink
+/usr/lib/everty-multilink
+/usr/share/applications/ru.everty.multilink.desktop
+/usr/share/icons/hicolor/512x512/apps/ru.everty.multilink.png
+/usr/share/doc/everty-multilink
