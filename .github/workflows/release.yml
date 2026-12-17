@@ -263,7 +263,7 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
-          body_path: docs/releases/1.2.5.md
+          body_path: docs/releases/1.2.6.md
           fail_on_unmatched_files: true
           files: |
             release-assets/*

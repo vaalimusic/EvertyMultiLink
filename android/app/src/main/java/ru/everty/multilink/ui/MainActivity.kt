@@ -546,6 +546,22 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
+                    // Parse profile-title header (plain or base64:...)
+                    val rawProfileTitle = response.header("profile-title")
+                        ?: response.header("Profile-Title")
+                    val decodedProfileTitle = rawProfileTitle?.trim()?.let { title ->
+                        if (title.startsWith("base64:", ignoreCase = true)) {
+                            runCatching {
+                                String(
+                                    android.util.Base64.decode(title.substring(7).trim(), android.util.Base64.DEFAULT),
+                                    java.nio.charset.StandardCharsets.UTF_8
+                                ).trim()
+                            }.getOrNull()
+                        } else {
+                            title
+                        }
+                    }?.takeIf { it.isNotBlank() }
+
                     // Parse subscription-userinfo header: upload=...; download=...; total=...; expire=...
                     val subUserInfo = response.header("subscription-userinfo")
                         ?: response.header("Subscription-Userinfo")
@@ -580,6 +596,7 @@ class MainActivity : AppCompatActivity() {
                             val existingSub = currentSubs.find { it.id == targetId }
                             val targetName = subName
                                 ?: existingSub?.name
+                                ?: decodedProfileTitle
                                 ?: try { java.net.URI(cleanUrl).host ?: "Подписка" } catch (_: Exception) { "Подписка" }
 
                             val finalExpire = if (expireSec > 0L) expireSec else (existingSub?.expireTimestamp ?: 0L)

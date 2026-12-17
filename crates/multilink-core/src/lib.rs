@@ -596,6 +596,13 @@ pub fn parse_subscription(input: &str) -> Result<Vec<Node>, String> {
     {
         return extra_import::amnezia_conf(input);
     }
+    if input.starts_with('[') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(input) {
+            if let Some(items) = value.as_array() {
+                return extra_import::xray_array(items);
+            }
+        }
+    }
     if input.starts_with('{') {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(input) {
             if value.get("format").is_some() {

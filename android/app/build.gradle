@@ -11,8 +11,8 @@ android {
         applicationId "ru.everty.multilink"
         minSdk 24
         targetSdk 34
-        versionCode 15
-        versionName "1.2.5"
+        versionCode 16
+        versionName "1.2.6"
 
         testInstrumentationRunner "ru.everty.multilink.NetworkSmokeRunner"
     }
@@ -102,10 +102,16 @@ dependencies {
     // JSON serialization
     implementation 'com.google.code.gson:gson:2.11.0'
 
+    // YAML parsing (Clash / Mihomo subscriptions)
+    implementation 'org.yaml:snakeyaml:2.2'
+
     // HTTP client for subscriptions & node health checks
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     // QR Code generation and camera scanning
     implementation 'com.google.zxing:core:3.5.3'
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }

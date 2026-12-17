@@ -21,8 +21,13 @@ object ConfigParser {
         if (trimmed.startsWith("everty-lan://")) {
             return runCatching { listOf(ExtraNodes.lan(trimmed)) }.getOrDefault(emptyList())
         }
+        if (trimmed.startsWith("[")) {
+            val arrNodes = runCatching { ExtraNodes.xrayArray(org.json.JSONArray(trimmed)) }.getOrDefault(emptyList())
+            if (arrNodes.isNotEmpty()) return arrNodes
+        }
         if (trimmed.startsWith("{") && !trimmed.contains("\"v\":")) {
-            return runCatching { ExtraNodes.xray(org.json.JSONObject(trimmed)) }.getOrDefault(emptyList())
+            val objNodes = runCatching { ExtraNodes.xray(org.json.JSONObject(trimmed)) }.getOrDefault(emptyList())
+            if (objNodes.isNotEmpty()) return objNodes
         }
         if (trimmed.lineSequence().take(20).any { it.trim() == "[Interface]" }) {
             return runCatching { listOf(ExtraNodes.wireguard(trimmed)) }.getOrDefault(emptyList())
@@ -33,17 +38,29 @@ object ConfigParser {
         val directNodes = lines.mapNotNull { parseUri(it) }
         if (directNodes.isNotEmpty()) return directNodes
 
-        // 2. Try Base64 decoding
+        // 2. Clash / Mihomo YAML subscription
+        if (trimmed.contains("proxies:")) {
+            val yamlNodes = runCatching { ExtraNodes.clashYaml(trimmed) }.getOrDefault(emptyList())
+            if (yamlNodes.isNotEmpty()) return yamlNodes
+        }
+
+        // 3. Try Base64 decoding
         try {
             val cleaned = trimmed.replace("\n", "").replace("\r", "").replace(" ", "")
             val decodedBytes = Base64.decode(cleaned, Base64.DEFAULT)
             val decodedStr = String(decodedBytes, StandardCharsets.UTF_8).trim()
-            if (decodedStr.lines().any { isSupportedScheme(it.trim()) }) {
-                return parse(decodedStr)
+            if (decodedStr.isNotEmpty() && decodedStr != trimmed) {
+                if (decodedStr.startsWith("[") || decodedStr.startsWith("{") ||
+                    decodedStr.contains("proxies:") ||
+                    decodedStr.lines().any { isSupportedScheme(it.trim()) }
+                ) {
+                    val decodedNodes = parse(decodedStr)
+                    if (decodedNodes.isNotEmpty()) return decodedNodes
+                }
             }
         } catch (_: Exception) {}
 
-        // 3. Fallback: single URI parse
+        // 4. Fallback: single URI parse
         parseUri(trimmed)?.let { return listOf(it) }
 
         return emptyList()

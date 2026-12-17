@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.5"><img src="https://img.shields.io/badge/Release-v1.2.5-6FE6B4?style=flat-square" alt="Release v1.2.5" /></a>
+  <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.6"><img src="https://img.shields.io/badge/Release-v1.2.6-6FE6B4?style=flat-square" alt="Release v1.2.6" /></a>
   <img src="https://img.shields.io/badge/Language-Rust%20%7C%20Kotlin-DEA584?style=flat-square" alt="Rust &amp; Kotlin" />
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20TV-0078D6?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/UI-EvertyUI%20(Zero%20WebView)%20%7C%20Material-2EA043?style=flat-square" alt="UI" />
@@ -86,30 +86,30 @@
 
 ---
 
-### Загрузка и релизы (v1.2.5)
+### Загрузка и релизы (v1.2.6)
 
-Все готовые сборки и контрольные суммы `.sha256` доступны на странице [GitHub Releases](https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.5):
+Все готовые сборки и контрольные суммы `.sha256` доступны на странице [GitHub Releases](https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.6):
 
 | Платформа | Файл | Описание |
 | :--- | :--- | :--- |
-| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-setup.exe` | Рекомендуемый установщик для Windows 10/11 |
-| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-portable.zip` | Портативная версия (без установки) |
-| **macOS Apple Silicon** | `EvertyMultiLink-1.2.5-macos-arm64.zip` | Mac на чипах Apple (M1–M4) |
-| **macOS Intel** | `EvertyMultiLink-1.2.5-macos-amd64.zip` | Mac на процессорах Intel |
-| **Linux x86_64 (DEB)** | `EvertyMultiLink-1.2.5-linux-x86_64.deb` | Ubuntu 24.04+ / Debian с glibc 2.39+ |
-| **Linux x86_64 (RPM)** | `EvertyMultiLink-1.2.5-linux-x86_64.rpm` | Fedora 41+ / RPM-дистрибутивы с glibc 2.39+ |
-| **Android (arm64)** | `EvertyMultiLink-1.2.5-arm64-v8a-release.apk` | Современные смартфоны и 64-битные ТВ-приставки |
-| **Android (armv7)** | `EvertyMultiLink-1.2.5-armeabi-v7a-release.apk` | 32-битные ТВ и старые смартфоны |
-| **Android (x86_64)** | `EvertyMultiLink-1.2.5-x86_64-release.apk` | Эмуляторы Android и x86_64-устройства |
-| **Android (Universal)** | `EvertyMultiLink-1.2.5-universal-release.apk` | Универсальный подписанный APK для всех архитектур |
+| **Windows x64** | `EvertyMultiLink-1.2.6-windows-x64-setup.exe` | Рекомендуемый установщик для Windows 10/11 |
+| **Windows x64** | `EvertyMultiLink-1.2.6-windows-x64-portable.zip` | Портативная версия (без установки) |
+| **macOS Apple Silicon** | `EvertyMultiLink-1.2.6-macos-arm64.zip` | Mac на чипах Apple (M1–M4) |
+| **macOS Intel** | `EvertyMultiLink-1.2.6-macos-amd64.zip` | Mac на процессорах Intel |
+| **Linux x86_64 (DEB)** | `EvertyMultiLink-1.2.6-linux-x86_64.deb` | Ubuntu 24.04+ / Debian с glibc 2.39+ |
+| **Linux x86_64 (RPM)** | `EvertyMultiLink-1.2.6-linux-x86_64.rpm` | Fedora 41+ / RPM-дистрибутивы с glibc 2.39+ |
+| **Android (arm64)** | `EvertyMultiLink-1.2.6-arm64-v8a-release.apk` | Современные смартфоны и 64-битные ТВ-приставки |
+| **Android (armv7)** | `EvertyMultiLink-1.2.6-armeabi-v7a-release.apk` | 32-битные ТВ и старые смартфоны |
+| **Android (x86_64)** | `EvertyMultiLink-1.2.6-x86_64-release.apk` | Эмуляторы Android и x86_64-устройства |
+| **Android (Universal)** | `EvertyMultiLink-1.2.6-universal-release.apk` | Универсальный подписанный APK для всех архитектур |
 
 Быстрая установка на Linux:
 ```bash
 # Ubuntu / Debian
-sudo apt install ./EvertyMultiLink-1.2.5-linux-x86_64.deb
+sudo apt install ./EvertyMultiLink-1.2.6-linux-x86_64.deb
 
 # Fedora / RPM
-sudo dnf install ./EvertyMultiLink-1.2.5-linux-x86_64.rpm
+sudo dnf install ./EvertyMultiLink-1.2.6-linux-x86_64.rpm
 ```
 
 ---
@@ -205,22 +205,22 @@ cd android
 
 ---
 
-### Downloads & Releases (v1.2.5)
+### Downloads & Releases (v1.2.6)
 
-Pre-built installers, packages, APKs, and `.sha256` checksums are available on [GitHub Releases](https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.5):
+Pre-built installers, packages, APKs, and `.sha256` checksums are available on [GitHub Releases](https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.6):
 
 | Platform | Package | Description |
 | :--- | :--- | :--- |
-| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-setup.exe` | Recommended installer for Windows 10/11 |
-| **Windows x64** | `EvertyMultiLink-1.2.5-windows-x64-portable.zip` | Standalone portable archive |
-| **macOS Apple Silicon** | `EvertyMultiLink-1.2.5-macos-arm64.zip` | Macs with Apple Silicon (M1–M4) |
-| **macOS Intel** | `EvertyMultiLink-1.2.5-macos-amd64.zip` | Intel-based Macs |
-| **Linux x86_64 (DEB)** | `EvertyMultiLink-1.2.5-linux-x86_64.deb` | Ubuntu 24.04+ / Debian (glibc 2.39+) |
-| **Linux x86_64 (RPM)** | `EvertyMultiLink-1.2.5-linux-x86_64.rpm` | Fedora 41+ / glibc 2.39+ RPM distros |
-| **Android (arm64)** | `EvertyMultiLink-1.2.5-arm64-v8a-release.apk` | Modern 64-bit phones and Android TV boxes |
-| **Android (armv7)** | `EvertyMultiLink-1.2.5-armeabi-v7a-release.apk` | 32-bit legacy devices and smart TVs |
-| **Android (x86_64)** | `EvertyMultiLink-1.2.5-x86_64-release.apk` | Android emulators and x86_64 hardware |
-| **Android (Universal)** | `EvertyMultiLink-1.2.5-universal-release.apk` | Signed all-in-one APK for all architectures |
+| **Windows x64** | `EvertyMultiLink-1.2.6-windows-x64-setup.exe` | Recommended installer for Windows 10/11 |
+| **Windows x64** | `EvertyMultiLink-1.2.6-windows-x64-portable.zip` | Standalone portable archive |
+| **macOS Apple Silicon** | `EvertyMultiLink-1.2.6-macos-arm64.zip` | Macs with Apple Silicon (M1–M4) |
+| **macOS Intel** | `EvertyMultiLink-1.2.6-macos-amd64.zip` | Intel-based Macs |
+| **Linux x86_64 (DEB)** | `EvertyMultiLink-1.2.6-linux-x86_64.deb` | Ubuntu 24.04+ / Debian (glibc 2.39+) |
+| **Linux x86_64 (RPM)** | `EvertyMultiLink-1.2.6-linux-x86_64.rpm` | Fedora 41+ / glibc 2.39+ RPM distros |
+| **Android (arm64)** | `EvertyMultiLink-1.2.6-arm64-v8a-release.apk` | Modern 64-bit phones and Android TV boxes |
+| **Android (armv7)** | `EvertyMultiLink-1.2.6-armeabi-v7a-release.apk` | 32-bit legacy devices and smart TVs |
+| **Android (x86_64)** | `EvertyMultiLink-1.2.6-x86_64-release.apk` | Android emulators and x86_64 hardware |
+| **Android (Universal)** | `EvertyMultiLink-1.2.6-universal-release.apk` | Signed all-in-one APK for all architectures |
 
 ---
 
@@ -260,7 +260,7 @@ cd android
 
 ## Documentation & Support
 
-- **Release Notes:** [docs/releases/1.2.5.md](docs/releases/1.2.5.md)
+- **Release Notes:** [docs/releases/1.2.6.md](docs/releases/1.2.6.md)
 - **Platform Guides:** [macOS](docs/macos.md) · [Linux](docs/linux.md) · [macOS Antigravity Patcher](docs/antigravity-macos.md)
 - **Author:** [Arthur Valiev](https://desk.everty.ru/opensource)
 - **Telegram Community:** [https://t.me/evertymultilink](https://t.me/evertymultilink)

@@ -4,7 +4,11 @@ import android.net.Uri
 import android.util.Base64
 import ru.everty.multilink.model.VpnNode
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 
 internal object ExtraNodes {
     const val LAN_PORT = 18992
@@ -29,68 +33,474 @@ internal object ExtraNodes {
                 "port" to LAN_PORT, "cipher" to LAN_CIPHER, "password" to key, "udp" to true))
     }
 
-    fun xray(input: JSONObject): List<VpnNode> {
-        val outbounds = input.getJSONArray("outbounds")
+    fun clashYaml(input: String): List<VpnNode> {
+        val options = LoaderOptions().apply {
+            maxAliasesForCollections = 50
+            isAllowDuplicateKeys = true
+        }
+        val root = Yaml(SafeConstructor(options)).load<Any>(input) as? Map<*, *> ?: return emptyList()
+        val proxies = root["proxies"] as? List<*> ?: return emptyList()
+        val supported = setOf("vless", "hysteria2", "trojan", "ss", "vmess")
         val result = mutableListOf<VpnNode>()
-        for (i in 0 until outbounds.length()) {
-            val entry = outbounds.getJSONObject(i)
-            if (entry.optString("protocol") != "vless") continue
-            val stream = entry.optJSONObject("streamSettings") ?: JSONObject()
-            val network = when (val value = stream.optString("network", "tcp")) {
-                "tcp", "raw" -> "tcp"
-                "ws", "grpc" -> value
-                else -> error("Unsupported transport")
-            }
-            require(listOf("rawSettings", "tcpSettings").none {
-                stream.optJSONObject(it)?.optJSONObject("header")?.optString("type", "none")
-                    ?.let { value -> value != "none" } == true
-            })
-            val security = stream.optString("security", "none")
-            require(security in setOf("none", "tls", "reality"))
-            val tls = stream.optJSONObject("${security}Settings") ?: JSONObject()
-            require(!tls.optBoolean("allowInsecure") && tls.optString("mldsa65Verify").isEmpty())
-            val peers = entry.getJSONObject("settings").getJSONArray("vnext")
-            for (p in 0 until peers.length()) {
-                val peer = peers.getJSONObject(p)
-                val host = peer.getString("address")
-                require(host.matches(Regex("[a-zA-Z0-9.:-]+")))
-                val port = peer.getInt("port")
-                require(port in 1..65535)
-                val users = peer.getJSONArray("users")
-                for (u in 0 until users.length()) {
-                    val user = users.getJSONObject(u)
-                    val id = UUID.fromString(user.getString("id")).toString()
-                    require(user.optString("encryption", "none") == "none")
-                    val name = entry.optString("tag").ifBlank { "VLESS · $host" }
-                    val config = mutableMapOf<String, Any>("type" to "vless", "server" to host, "port" to port,
-                        "uuid" to id, "network" to network, "udp" to true)
-                    user.optString("flow").takeIf(String::isNotEmpty)?.let { config["flow"] = it }
-                    if (security != "none") {
-                        config["tls"] = true
-                        tls.optString("serverName").takeIf(String::isNotEmpty)?.let { config["servername"] = it }
-                        tls.optString("fingerprint").takeIf(String::isNotEmpty)?.let { config["client-fingerprint"] = it }
-                    }
-                    if (security == "reality") {
-                        val publicKey = tls.optString("publicKey").ifBlank { tls.getString("password") }
-                        require(publicKey.isNotBlank())
-                        config["reality-opts"] = mapOf("public-key" to publicKey, "short-id" to tls.optString("shortId"))
-                    }
-                    if (network == "ws") {
-                        val ws = stream.optJSONObject("wsSettings") ?: JSONObject()
-                        val options = mutableMapOf<String, Any>("path" to ws.optString("path", "/"))
-                        val header = ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }
-                        if (header.isNotEmpty()) options["headers"] = mapOf("Host" to header)
-                        config["ws-opts"] = options
-                    }
-                    if (network == "grpc") {
-                        val grpc = stream.optJSONObject("grpcSettings") ?: JSONObject()
-                        require(!grpc.optBoolean("multiMode"))
-                        config["grpc-opts"] = mapOf("grpc-service-name" to grpc.optString("serviceName"))
-                    }
-                    result += VpnNode(UUID.randomUUID().toString(), name, host, port, id,
-                        security = security, type = network, outbound = config)
-                    require(result.size <= 2000)
+
+        fun sanitizeValue(v: Any?): Any? = when (v) {
+            null -> null
+            is Map<*, *> -> {
+                val m = mutableMapOf<String, Any>()
+                for ((k, mv) in v) {
+                    val ks = k?.toString() ?: continue
+                    sanitizeValue(mv)?.let { m[ks] = it }
                 }
+                m
+            }
+            is List<*> -> v.mapNotNull { sanitizeValue(it) }
+            is Boolean, is Number, is String -> v
+            else -> v.toString()
+        }
+
+        for (item in proxies) {
+            val rawMap = item as? Map<*, *> ?: continue
+            val proto = rawMap["type"]?.toString()?.lowercase() ?: continue
+            if (proto !in supported) continue
+
+            val name = rawMap["name"]?.toString()?.trim().orEmpty()
+            val server = rawMap["server"]?.toString()?.trim().orEmpty()
+            val port = when (val p = rawMap["port"]) {
+                is Number -> p.toInt()
+                is String -> p.toIntOrNull() ?: 0
+                else -> 0
+            }
+            if (server.isEmpty() || port !in 1..65535) continue
+
+            val config = mutableMapOf<String, Any>()
+            for ((k, v) in rawMap) {
+                val ks = k?.toString() ?: continue
+                if (ks == "name") continue
+                sanitizeValue(v)?.let { config[ks] = it }
+            }
+            config["type"] = proto
+            config["server"] = server
+            config["port"] = port
+
+            val uuidOrPass = when (proto) {
+                "vless", "vmess" -> config["uuid"]?.toString() ?: ""
+                else -> config["password"]?.toString() ?: ""
+            }
+            if (proto in setOf("vless", "vmess")) {
+                if (runCatching { UUID.fromString(uuidOrPass) }.isFailure) continue
+            }
+
+            val sni = config["servername"]?.toString()
+                ?: config["sni"]?.toString()
+                ?: ""
+            val hasReality = config.containsKey("reality-opts")
+            val isTls = (config["tls"] as? Boolean) == true
+            val security = when {
+                hasReality -> "reality"
+                isTls || proto == "hysteria2" || proto == "trojan" -> "tls"
+                proto == "ss" -> config["cipher"]?.toString() ?: "ss"
+                else -> "none"
+            }
+            val network = config["network"]?.toString() ?: if (proto == "vless" || proto == "vmess") "tcp" else proto
+            val realityOpts = config["reality-opts"] as? Map<*, *>
+            val pbk = realityOpts?.get("public-key")?.toString() ?: ""
+            val sid = realityOpts?.get("short-id")?.toString() ?: ""
+            val flow = config["flow"]?.toString() ?: ""
+            val displayName = name.ifBlank { "${proto.uppercase()} · $server:$port" }
+
+            result += VpnNode(
+                id = UUID.randomUUID().toString(),
+                name = displayName,
+                server = server,
+                port = port,
+                uuid = uuidOrPass,
+                security = security,
+                sni = sni,
+                pbk = pbk,
+                sid = sid,
+                flow = flow,
+                type = network,
+                outbound = config
+            )
+            if (result.size >= 2000) break
+        }
+        return result
+    }
+
+    fun xrayArray(input: JSONArray): List<VpnNode> {
+        val singleEntries = mutableListOf<JSONObject>()
+        val multiEntries = mutableListOf<JSONObject>()
+        for (i in 0 until input.length()) {
+            val obj = input.optJSONObject(i) ?: continue
+            val outbounds = obj.optJSONArray("outbounds") ?: continue
+            var proxyCount = 0
+            for (j in 0 until outbounds.length()) {
+                val p = outbounds.optJSONObject(j)?.optString("protocol")?.lowercase()
+                if (p in setOf("vless", "hysteria", "hysteria2", "shadowsocks", "trojan", "vmess")) {
+                    proxyCount++
+                }
+            }
+            if (proxyCount == 1) singleEntries += obj else if (proxyCount > 1) multiEntries += obj
+        }
+
+        val seen = HashSet<String>()
+        val result = mutableListOf<VpnNode>()
+
+        fun addUnique(nodes: List<VpnNode>) {
+            for (node in nodes) {
+                val sig = "${node.outbound?.get("type")}:${node.server}:${node.port}:${node.uuid}:${node.type}:${node.path}"
+                if (seen.add(sig)) {
+                    result += node
+                    if (result.size >= 2000) return
+                }
+            }
+        }
+
+        for (entry in singleEntries) {
+            runCatching { xray(entry, lenient = true) }.getOrNull()?.let { addUnique(it) }
+            if (result.size >= 2000) break
+        }
+        for (entry in multiEntries) {
+            runCatching { xray(entry, lenient = true) }.getOrNull()?.let { addUnique(it) }
+            if (result.size >= 2000) break
+        }
+        return result
+    }
+
+    fun xray(input: JSONObject, lenient: Boolean = false): List<VpnNode> {
+        val outbounds = input.optJSONArray("outbounds") ?: return emptyList()
+        val remarks = input.optString("remarks", "").trim()
+        val proxyEntries = mutableListOf<JSONObject>()
+        for (i in 0 until outbounds.length()) {
+            val entry = outbounds.optJSONObject(i) ?: continue
+            val proto = entry.optString("protocol").lowercase()
+            if (proto in setOf("vless", "hysteria", "hysteria2", "shadowsocks", "trojan", "vmess")) {
+                proxyEntries += entry
+            }
+        }
+        val singleProxy = proxyEntries.size == 1
+        val result = mutableListOf<VpnNode>()
+
+        fun pickName(tag: String, fallback: String): String {
+            if (remarks.isNotEmpty()) {
+                if (singleProxy || tag.isBlank() || tag.equals("proxy", ignoreCase = true)) {
+                    return remarks
+                }
+                if (tag.contains("-wl-", ignoreCase = true)) {
+                    return remarks
+                }
+                return "$remarks · $tag"
+            }
+            return tag.ifBlank { fallback }
+        }
+
+        for (entry in proxyEntries) {
+            val proto = entry.optString("protocol").lowercase()
+            val tag = entry.optString("tag", "")
+            val parsed = runCatching {
+                when (proto) {
+                    "vless" -> parseXrayVless(entry, tag, ::pickName)
+                    "hysteria", "hysteria2" -> parseXrayHysteria2(entry, tag, ::pickName)
+                    "shadowsocks" -> parseXrayShadowsocks(entry, tag, ::pickName)
+                    "trojan" -> parseXrayTrojan(entry, tag, ::pickName)
+                    "vmess" -> parseXrayVmess(entry, tag, ::pickName)
+                    else -> emptyList()
+                }
+            }
+            if (parsed.isFailure && !lenient) {
+                throw parsed.exceptionOrNull()!!
+            }
+            parsed.getOrNull()?.let { list ->
+                for (n in list) {
+                    result += n
+                    if (result.size >= 2000) return result
+                }
+            }
+        }
+        return result
+    }
+
+    private fun parseXrayVless(
+        entry: JSONObject,
+        tag: String,
+        pickName: (String, String) -> String
+    ): List<VpnNode> {
+        val result = mutableListOf<VpnNode>()
+        val stream = entry.optJSONObject("streamSettings") ?: JSONObject()
+        val network = when (val value = stream.optString("network", "tcp")) {
+            "tcp", "raw" -> "tcp"
+            "ws", "grpc", "xhttp" -> value
+            else -> error("Unsupported transport: $value")
+        }
+        require(listOf("rawSettings", "tcpSettings").none {
+            stream.optJSONObject(it)?.optJSONObject("header")?.optString("type", "none")
+                ?.let { value -> value != "none" } == true
+        })
+        val security = stream.optString("security", "none")
+        require(security in setOf("none", "tls", "reality"))
+        val tls = stream.optJSONObject("${security}Settings") ?: JSONObject()
+        require(!tls.optBoolean("allowInsecure") && tls.optString("mldsa65Verify").isEmpty())
+        val peers = entry.getJSONObject("settings").getJSONArray("vnext")
+        for (p in 0 until peers.length()) {
+            val peer = peers.getJSONObject(p)
+            val host = peer.getString("address")
+            require(host.matches(Regex("[a-zA-Z0-9.:-]+")))
+            val port = peer.getInt("port")
+            require(port in 1..65535)
+            val users = peer.getJSONArray("users")
+            for (u in 0 until users.length()) {
+                val user = users.getJSONObject(u)
+                val id = UUID.fromString(user.getString("id")).toString()
+                require(user.optString("encryption", "none") == "none")
+                val name = pickName(tag, "VLESS · $host")
+                val config = mutableMapOf<String, Any>(
+                    "type" to "vless",
+                    "server" to host,
+                    "port" to port,
+                    "uuid" to id,
+                    "network" to network,
+                    "udp" to true
+                )
+                val flow = user.optString("flow", "")
+                if (flow.isNotEmpty()) config["flow"] = flow
+                var sni = ""
+                var pbk = ""
+                var sid = ""
+                if (security != "none") {
+                    config["tls"] = true
+                    sni = tls.optString("serverName", "")
+                    if (sni.isNotEmpty()) config["servername"] = sni
+                    tls.optString("fingerprint").takeIf(String::isNotEmpty)?.let { config["client-fingerprint"] = it }
+                    tls.optJSONArray("alpn")?.let { arr ->
+                        val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotEmpty) }
+                        if (list.isNotEmpty()) config["alpn"] = list
+                    }
+                }
+                if (security == "reality") {
+                    pbk = tls.optString("publicKey").ifBlank { tls.getString("password") }
+                    require(pbk.isNotBlank())
+                    sid = tls.optString("shortId", "")
+                    config["reality-opts"] = mapOf("public-key" to pbk, "short-id" to sid)
+                }
+                var path = ""
+                if (network == "ws") {
+                    val ws = stream.optJSONObject("wsSettings") ?: JSONObject()
+                    path = ws.optString("path", "/")
+                    val options = mutableMapOf<String, Any>("path" to path)
+                    val header = ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }
+                    if (header.isNotEmpty()) options["headers"] = mapOf("Host" to header)
+                    config["ws-opts"] = options
+                } else if (network == "grpc") {
+                    val grpc = stream.optJSONObject("grpcSettings") ?: JSONObject()
+                    require(!grpc.optBoolean("multiMode"))
+                    path = grpc.optString("serviceName", "")
+                    config["grpc-opts"] = mapOf("grpc-service-name" to path)
+                } else if (network == "xhttp") {
+                    val xhttp = stream.optJSONObject("xhttpSettings") ?: JSONObject()
+                    path = xhttp.optString("path", "/").ifEmpty { "/" }
+                    val options = mutableMapOf<String, Any>("path" to path)
+                    xhttp.optString("host").takeIf(String::isNotEmpty)?.let { options["host"] = it }
+                    xhttp.optString("mode").takeIf(String::isNotEmpty)?.let { options["mode"] = it }
+                    config["xhttp-opts"] = options
+                }
+                result += VpnNode(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    server = host,
+                    port = port,
+                    uuid = id,
+                    security = security,
+                    sni = sni,
+                    pbk = pbk,
+                    sid = sid,
+                    flow = flow,
+                    type = network,
+                    path = path,
+                    outbound = config
+                )
+            }
+        }
+        return result
+    }
+
+    private fun parseXrayHysteria2(
+        entry: JSONObject,
+        tag: String,
+        pickName: (String, String) -> String
+    ): List<VpnNode> {
+        val settings = entry.optJSONObject("settings") ?: return emptyList()
+        val stream = entry.optJSONObject("streamSettings") ?: JSONObject()
+        val hy = stream.optJSONObject("hysteriaSettings") ?: JSONObject()
+        val version = settings.optInt("version", hy.optInt("version", 2))
+        if (version != 2) return emptyList()
+        val host = settings.optString("address", "").trim()
+        val port = settings.optInt("port", 0)
+        if (host.isEmpty() || port !in 1..65535) return emptyList()
+        val auth = hy.optString("auth", settings.optString("auth", ""))
+        val tls = stream.optJSONObject("tlsSettings") ?: JSONObject()
+        val sni = tls.optString("serverName", host)
+        val insecure = tls.optBoolean("allowInsecure", false)
+        val config = mutableMapOf<String, Any>(
+            "type" to "hysteria2",
+            "server" to host,
+            "port" to port,
+            "password" to auth,
+            "sni" to sni,
+            "skip-cert-verify" to insecure
+        )
+        tls.optJSONArray("alpn")?.let { arr ->
+            val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotEmpty) }
+            if (list.isNotEmpty()) config["alpn"] = list
+        }
+        val name = pickName(tag, "HY2 · $host")
+        return listOf(
+            VpnNode(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                server = host,
+                port = port,
+                uuid = auth,
+                security = "tls",
+                sni = sni,
+                type = "hysteria2",
+                outbound = config
+            )
+        )
+    }
+
+    private fun parseXrayShadowsocks(
+        entry: JSONObject,
+        tag: String,
+        pickName: (String, String) -> String
+    ): List<VpnNode> {
+        val servers = entry.optJSONObject("settings")?.optJSONArray("servers") ?: return emptyList()
+        val result = mutableListOf<VpnNode>()
+        for (i in 0 until servers.length()) {
+            val srv = servers.optJSONObject(i) ?: continue
+            val host = srv.optString("address", "").trim()
+            val port = srv.optInt("port", 0)
+            val method = srv.optString("method", "").trim()
+            val password = srv.optString("password", "")
+            if (host.isEmpty() || port !in 1..65535 || method.isEmpty()) continue
+            val config = mapOf<String, Any>(
+                "type" to "ss",
+                "server" to host,
+                "port" to port,
+                "cipher" to method,
+                "password" to password,
+                "udp" to true
+            )
+            result += VpnNode(
+                id = UUID.randomUUID().toString(),
+                name = pickName(tag, "SS · $host"),
+                server = host,
+                port = port,
+                uuid = password,
+                security = method,
+                type = "ss",
+                outbound = config
+            )
+        }
+        return result
+    }
+
+    private fun parseXrayTrojan(
+        entry: JSONObject,
+        tag: String,
+        pickName: (String, String) -> String
+    ): List<VpnNode> {
+        val servers = entry.optJSONObject("settings")?.optJSONArray("servers") ?: return emptyList()
+        val stream = entry.optJSONObject("streamSettings") ?: JSONObject()
+        val tls = stream.optJSONObject("tlsSettings") ?: JSONObject()
+        val result = mutableListOf<VpnNode>()
+        for (i in 0 until servers.length()) {
+            val srv = servers.optJSONObject(i) ?: continue
+            val host = srv.optString("address", "").trim()
+            val port = srv.optInt("port", 0)
+            val password = srv.optString("password", "")
+            if (host.isEmpty() || port !in 1..65535 || password.isEmpty()) continue
+            val sni = tls.optString("serverName", host)
+            val config = mutableMapOf<String, Any>(
+                "type" to "trojan",
+                "server" to host,
+                "port" to port,
+                "password" to password,
+                "sni" to sni,
+                "udp" to true
+            )
+            result += VpnNode(
+                id = UUID.randomUUID().toString(),
+                name = pickName(tag, "Trojan · $host"),
+                server = host,
+                port = port,
+                uuid = password,
+                security = "tls",
+                sni = sni,
+                type = "trojan",
+                outbound = config
+            )
+        }
+        return result
+    }
+
+    private fun parseXrayVmess(
+        entry: JSONObject,
+        tag: String,
+        pickName: (String, String) -> String
+    ): List<VpnNode> {
+        val peers = entry.optJSONObject("settings")?.optJSONArray("vnext") ?: return emptyList()
+        val stream = entry.optJSONObject("streamSettings") ?: JSONObject()
+        val network = stream.optString("network", "tcp")
+        val security = stream.optString("security", "none")
+        val tls = stream.optJSONObject("tlsSettings") ?: JSONObject()
+        val result = mutableListOf<VpnNode>()
+        for (p in 0 until peers.length()) {
+            val peer = peers.optJSONObject(p) ?: continue
+            val host = peer.optString("address", "").trim()
+            val port = peer.optInt("port", 0)
+            if (host.isEmpty() || port !in 1..65535) continue
+            val users = peer.optJSONArray("users") ?: continue
+            for (u in 0 until users.length()) {
+                val user = users.optJSONObject(u) ?: continue
+                val id = runCatching { UUID.fromString(user.optString("id", "")).toString() }.getOrNull() ?: continue
+                val alterId = user.optInt("alterId", 0)
+                val cipher = user.optString("security", "auto")
+                val config = mutableMapOf<String, Any>(
+                    "type" to "vmess",
+                    "server" to host,
+                    "port" to port,
+                    "uuid" to id,
+                    "alterId" to alterId,
+                    "cipher" to cipher,
+                    "udp" to true
+                )
+                val sni = tls.optString("serverName", "")
+                if (security == "tls") {
+                    config["tls"] = true
+                    if (sni.isNotEmpty()) config["servername"] = sni
+                }
+                var path = ""
+                if (network == "ws") {
+                    val ws = stream.optJSONObject("wsSettings") ?: JSONObject()
+                    path = ws.optString("path", "/")
+                    val wsOpts = mutableMapOf<String, Any>("path" to path)
+                    val h = ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }
+                    if (h.isNotEmpty()) wsOpts["headers"] = mapOf("Host" to h)
+                    config["network"] = "ws"
+                    config["ws-opts"] = wsOpts
+                }
+                result += VpnNode(
+                    id = UUID.randomUUID().toString(),
+                    name = pickName(tag, "VMess · $host"),
+                    server = host,
+                    port = port,
+                    uuid = id,
+                    security = security,
+                    sni = sni,
+                    type = network,
+                    path = path,
+                    outbound = config
+                )
             }
         }
         return result
