@@ -6,8 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import ru.everty.multilink.parser.ConfigParser
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -93,37 +93,71 @@ class TvLanSyncServer(
 
     private fun handleClient(socket: Socket) {
         try {
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
-            val line = reader.readLine() ?: return
-            val parts = line.split(" ")
+            socket.soTimeout = 15000
+            val input = BufferedInputStream(socket.getInputStream())
+            val out = socket.getOutputStream()
+
+            val headerBytes = ByteArrayOutputStream()
+            var prev3 = -1
+            var prev2 = -1
+            var prev1 = -1
+            var totalHeader = 0
+            while (true) {
+                val b = input.read()
+                if (b == -1) return
+                headerBytes.write(b)
+                totalHeader++
+                if (totalHeader > 16 * 1024) {
+                    sendResponse(out, 431, "Header Too Large", "application/json; charset=UTF-8", """{"ok":false,"error":"Слишком большой HTTP-заголовок"}""")
+                    return
+                }
+                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                    break
+                }
+                prev3 = prev2; prev2 = prev1; prev1 = b
+            }
+
+            val headerText = headerBytes.toString(StandardCharsets.UTF_8.name())
+            val lines = headerText.split("\r\n")
+            val requestLine = lines.firstOrNull() ?: return
+            val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
             val path = parts[1]
 
             var contentLength = 0
-            var headerLine: String?
-            while (reader.readLine().also { headerLine = it } != null) {
-                if (headerLine!!.isEmpty()) break
-                if (headerLine!!.lowercase().startsWith("content-length:")) {
-                    contentLength = headerLine!!.substring(15).trim().toIntOrNull() ?: 0
+            for (headerLine in lines.drop(1)) {
+                if (headerLine.lowercase().startsWith("content-length:")) {
+                    contentLength = headerLine.substring(15).trim().toIntOrNull() ?: 0
                 }
             }
-
-            val out = socket.getOutputStream()
+            if (contentLength < 0 || contentLength > 12 * 1024 * 1024) {
+                sendResponse(out, 413, "Payload Too Large", "application/json; charset=UTF-8", """{"ok":false,"error":"Слишком большой размер данных"}""")
+                return
+            }
 
             if (method == "GET") {
                 val html = getHtmlPage()
                 sendResponse(out, 200, "OK", "text/html; charset=UTF-8", html)
             } else if (method == "POST" && path.startsWith("/api/import")) {
-                val body = CharArray(contentLength)
+                val bodyBytes = ByteArray(contentLength)
                 var readTotal = 0
                 while (readTotal < contentLength) {
-                    val count = reader.read(body, readTotal, contentLength - readTotal)
+                    val count = input.read(bodyBytes, readTotal, contentLength - readTotal)
                     if (count <= 0) break
                     readTotal += count
                 }
-                val jsonStr = String(body)
-                val json = JSONObject(jsonStr)
+                val jsonStr = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
+                val json = try {
+                    JSONObject(jsonStr)
+                } catch (e: Exception) {
+                    val err = JSONObject().apply {
+                        put("ok", false)
+                        put("error", "Некорректный формат запроса: ${e.message ?: "JSON error"}")
+                    }
+                    sendResponse(out, 400, "Bad Request", "application/json; charset=UTF-8", err.toString())
+                    return
+                }
                 val reqPin = json.optString("pin")
                 val config = json.optString("config")
                 val subName = json.optString("subName").takeIf { it.isNotBlank() }
@@ -141,23 +175,26 @@ class TvLanSyncServer(
                     }
                 }
 
-                if (reqPin != pinCode && pinCode.isNotEmpty()) {
+                if (reqPin.trim() != pinCode && pinCode.isNotEmpty()) {
                     val resp = JSONObject().apply {
                         put("ok", false)
                         put("error", "Неверный ПИН-код")
                     }
-                    sendResponse(out, 403, "Forbidden", "application/json", resp.toString())
+                    sendResponse(out, 403, "Forbidden", "application/json; charset=UTF-8", resp.toString())
                 } else {
                     var parsedNodes = ConfigParser.parse(config)
                     if (parsedNodes.isEmpty() && (config.startsWith("http://") || config.startsWith("https://"))) {
                         try {
                             val cleanUrl = if (config.contains("#")) config.substringBefore("#") else config
-                            val okClient = okhttp3.OkHttpClient()
+                            val okClient = okhttp3.OkHttpClient.Builder()
+                                .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                                .build()
                             val req = okhttp3.Request.Builder()
                                 .url(cleanUrl)
-                                .header("User-Agent", "EvertyMultiLink/1.0 (v2rayng)")
+                                .header("User-Agent", "EvertyMultiLink/1.0 (v2rayng/clash-meta)")
                                 .build()
-                            val subBody = okClient.newCall(req).execute().body?.string() ?: ""
+                            val subBody = okClient.newCall(req).execute().use { it.body?.string() ?: "" }
                             parsedNodes = ConfigParser.parse(subBody)
                         } catch (e: Exception) {
                             e.printStackTrace()
@@ -171,10 +208,10 @@ class TvLanSyncServer(
                         put("ok", true)
                         put("count", parsedNodes.size)
                     }
-                    sendResponse(out, 200, "OK", "application/json", resp.toString())
+                    sendResponse(out, 200, "OK", "application/json; charset=UTF-8", resp.toString())
                 }
             } else {
-                sendResponse(out, 404, "Not Found", "text/plain", "Not Found")
+                sendResponse(out, 404, "Not Found", "text/plain; charset=UTF-8", "Not Found")
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -224,12 +261,24 @@ class TvLanSyncServer(
     private fun getLocalWifiIpAddress(): String {
         try {
             val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+                .filter { it.isUp && !it.isLoopback && !it.isVirtual }
+                .sortedBy {
+                    val n = it.name.lowercase()
+                    when {
+                        n.startsWith("wlan") || n.startsWith("ap") -> 0
+                        n.startsWith("eth") || n.startsWith("en") -> 1
+                        else -> 2
+                    }
+                }
             for (intf in interfaces) {
-                if (intf.name.startsWith("dummy") || intf.isLoopback) continue
+                val n = intf.name.lowercase()
+                if (n.startsWith("dummy") || n.startsWith("tun") || n.startsWith("tap") || n.startsWith("ppp") || n.startsWith("docker") || n.startsWith("veth")) {
+                    continue
+                }
                 val addrs = Collections.list(intf.inetAddresses)
                 for (addr in addrs) {
-                    if (!addr.isLoopbackAddress && addr.hostAddress.indexOf(':') < 0) {
-                        val ip = addr.hostAddress
+                    val ip = addr.hostAddress ?: continue
+                    if (!addr.isLoopbackAddress && !ip.contains(':') && !ip.startsWith("198.18.") && !ip.startsWith("198.19.")) {
                         if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
                             return ip
                         }

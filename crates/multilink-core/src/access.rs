@@ -1,6 +1,6 @@
 use super::*;
-pub const ACCESS_SERVER: &str = "https://multilink.tolkovmeste.com";
-pub const ACCESS_CONFIG: &str = "https://multilink.tolkovmeste.com/v1/config";
+pub const ACCESS_SERVER: &str = "https://everty.invalid";
+pub const ACCESS_CONFIG: &str = "https://everty.invalid/v1/config";
 pub const ACCESS_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PendingActivation {

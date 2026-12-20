@@ -71,6 +71,17 @@ pub struct Node {
     pub name: String,
     pub enabled: bool,
     pub proxy: Mapping,
+    /// Optional human-readable server description (from subscription metadata).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional relay server name for a double-tunnel chain (`dialer-proxy` in Mihomo).
+    /// Traffic routes: client -> relay (`dialer_proxy`) -> this server -> destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<String>,
+    /// Optional Xray `fm` (`finalmask` `header-custom`) JSON definition applied by
+    /// the local TCP preamble adapter before Mihomo connects to the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_mask: Option<String>,
     /// Xray's optional fallback spider path. Mihomo does not expose this option;
     /// retain it as source metadata, never inject unknown fields into its config.
     #[serde(default)]
@@ -83,6 +94,172 @@ pub struct Node {
     pub subscription_ids: Vec<u64>,
     #[serde(default = "default_manual_node")]
     pub manually_added: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderMaskPart {
+    Hex { bytes: Vec<u8>, delay_ms: u64 },
+    Rand { len: usize, min: u8, max: u8, delay_ms: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderCustomMask {
+    pub client_parts: Vec<HeaderMaskPart>,
+    pub expected_server: Vec<u8>,
+}
+
+fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.len() % 2 != 0 {
+        return Err("Нечётная длина hex-пакета в fm header-custom".into());
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for i in (0..clean.len()).step_by(2) {
+        let byte = u8::from_str_radix(&clean[i..i + 2], 16)
+            .map_err(|_| "Некорректный hex-байт в fm header-custom".to_owned())?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+/// Parse Xray `fm` (`finalmask`) JSON.
+/// - Returns `Ok(None)` when `fm` is empty (`""` or `{}`).
+/// - Returns `Ok(Some(mask))` for supported TCP `header-custom` definitions.
+/// - Returns `Err(_)` for unsupported `fm` variants (e.g. `fragment`).
+pub fn parse_header_custom_fm(raw: &str) -> Result<Option<HeaderCustomMask>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return Ok(None);
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|_| "Фрагментация fm не поддерживается Mihomo; узел пропущен без изменения параметров".to_owned())?;
+    let obj = val.as_object().ok_or_else(|| {
+        "Фрагментация fm не поддерживается Mihomo; узел пропущен без изменения параметров".to_owned()
+    })?;
+    if obj.is_empty() {
+        return Ok(None);
+    }
+    // Only TCP `header-custom` masks are supported natively by our adapter.
+    for key in obj.keys() {
+        if key != "tcp" {
+            return Err(
+                "Фрагментация fm не поддерживается Mihomo; узел пропущен без изменения параметров"
+                    .into(),
+            );
+        }
+    }
+    let tcp = obj
+        .get("tcp")
+        .and_then(|v| v.as_array())
+        .ok_or("Некорректный формат fm.tcp")?;
+    if tcp.is_empty() {
+        return Ok(None);
+    }
+    if tcp.len() != 1 {
+        return Err(
+            "Поддерживается только одиночный слой header-custom в fm.tcp".into(),
+        );
+    }
+    let layer = &tcp[0];
+    if layer.get("type").and_then(|v| v.as_str()) != Some("header-custom") {
+        return Err(
+            "Фрагментация fm не поддерживается Mihomo; узел пропущен без изменения параметров"
+                .into(),
+        );
+    }
+    let settings = layer
+        .get("settings")
+        .and_then(|v| v.as_object())
+        .ok_or("Отсутствует settings в fm header-custom")?;
+    let client_seq = settings
+        .get("clients")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_array())
+        .ok_or("Отсутствует clients в fm header-custom")?;
+    let mut client_parts = Vec::with_capacity(client_seq.len());
+    for item in client_seq {
+        let delay_ms = item.get("delay").and_then(|v| v.as_u64()).unwrap_or(0);
+        match item.get("type").and_then(|v| v.as_str()) {
+            Some("hex") => {
+                let packet = item
+                    .get("packet")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Отсутствует packet в hex-элементе fm")?;
+                client_parts.push(HeaderMaskPart::Hex {
+                    bytes: decode_hex_bytes(packet)?,
+                    delay_ms,
+                });
+            }
+            Some("array") => {
+                let len = item
+                    .get("rand")
+                    .and_then(|v| v.as_u64())
+                    .ok_or("Отсутствует rand в array-элементе fm")? as usize;
+                let range = item
+                    .get("randRange")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("0-255");
+                let (min_s, max_s) = range
+                    .split_once('-')
+                    .ok_or("Некорректный randRange в fm")?;
+                let min: u8 = min_s.trim().parse().map_err(|_| "Некорректный randRange min")?;
+                let max: u8 = max_s.trim().parse().map_err(|_| "Некорректный randRange max")?;
+                if min > max {
+                    return Err("Некорректный диапазон randRange в fm".into());
+                }
+                client_parts.push(HeaderMaskPart::Rand {
+                    len: len.min(4096),
+                    min,
+                    max,
+                    delay_ms,
+                });
+            }
+            _ => return Err("Неподдерживаемый элемент в clients fm header-custom".into()),
+        }
+    }
+    let mut expected_server = Vec::new();
+    if let Some(server_seq) = settings
+        .get("servers")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_array())
+    {
+        for item in server_seq {
+            if item.get("type").and_then(|v| v.as_str()) == Some("hex") {
+                if let Some(packet) = item.get("packet").and_then(|v| v.as_str()) {
+                    expected_server.extend_from_slice(&decode_hex_bytes(packet)?);
+                }
+            }
+        }
+    }
+    Ok(Some(HeaderCustomMask {
+        client_parts,
+        expected_server,
+    }))
+}
+
+pub fn validate_dialer_proxy_chain(
+    nodes: &[Node],
+    target_name: &str,
+    relay_name: &str,
+) -> Result<(), String> {
+    if target_name == relay_name {
+        return Err("Сервер не может подключаться через самого себя".into());
+    }
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(target_name);
+    let mut current = Some(relay_name);
+    while let Some(name) = current {
+        if !visited.insert(name) {
+            return Err("Обнаружен цикл в цепочке серверов (двойной туннель)".into());
+        }
+        current = nodes
+            .iter()
+            .find(|n| n.name == name)
+            .and_then(|n| n.dialer_proxy.as_deref());
+    }
+    Ok(())
 }
 
 impl Node {
@@ -649,11 +826,33 @@ pub fn parse_subscription(input: &str) -> Result<Vec<Node>, String> {
                         uuid::Uuid::parse_str(u).map_err(|_| "Некорректный UUID")?;
                     }
                 }
+                let description = ["description", "note", "comment", "serverDescription"]
+                    .iter()
+                    .find_map(|key| {
+                        proxy
+                            .get(Value::from(*key))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != name)
+                            .map(str::to_owned)
+                    });
+                let dialer_proxy = proxy
+                    .get(Value::from("dialer-proxy"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != name)
+                    .map(str::to_owned);
+                for key in ["description", "note", "comment", "serverDescription"] {
+                    proxy.remove(Value::from(key));
+                }
                 proxy.remove(Value::from("name"));
                 nodes.push(Node {
                     name,
                     enabled: true,
                     proxy,
+                    description,
+                    dialer_proxy,
+                    final_mask: None,
                     spider_x: None,
                     delay: None,
                     quality: NodeQuality::default(),
@@ -755,12 +954,19 @@ fn parse_vless_uri(input: &str) -> Result<Node, String> {
             "Поддерживаются TCP, WebSocket, gRPC, XHTTP и H2; транспорт узла несовместим".into(),
         );
     }
+    let mut final_mask = None;
     for (key, value) in uri.query_pairs() {
         if key == "fm" {
-            return Err(
-                "Фрагментация fm не поддерживается Mihomo; узел пропущен без изменения параметров"
-                    .into(),
-            );
+            match parse_header_custom_fm(&value) {
+                Ok(Some(_)) => {
+                    final_mask = Some(value.into_owned());
+                    continue;
+                }
+                Ok(None) => {
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
         }
         if ![
             "type",
@@ -831,6 +1037,10 @@ fn parse_vless_uri(input: &str) -> Result<Node, String> {
     }
     if !get("flow").is_empty() {
         put(&mut p, "flow", get("flow"));
+    }
+    let encryption = get("encryption");
+    if !encryption.is_empty() && encryption != "none" {
+        put(&mut p, "encryption", encryption);
     }
     if !get("allowInsecure").is_empty() {
         if !["0", "1", "true", "false"].contains(&get("allowInsecure")) {
@@ -933,6 +1143,9 @@ fn parse_vless_uri(input: &str) -> Result<Node, String> {
         name,
         enabled: true,
         proxy: p,
+        description: None,
+        dialer_proxy: None,
+        final_mask,
         spider_x: params.get("spx").cloned(),
         delay: None,
         quality: NodeQuality::default(),
@@ -991,6 +1204,9 @@ fn parse_hysteria2(input: &str) -> Result<Node, String> {
         name,
         enabled: true,
         proxy: p,
+        description: None,
+        dialer_proxy: None,
+        final_mask: None,
         spider_x: None,
         delay: None,
         quality: NodeQuality::default(),
@@ -1074,6 +1290,9 @@ fn parse_trojan(input: &str) -> Result<Node, String> {
         name,
         enabled: true,
         proxy: p,
+        description: None,
+        dialer_proxy: None,
+        final_mask: None,
         spider_x: None,
         delay: None,
         quality: NodeQuality::default(),
@@ -1131,6 +1350,9 @@ fn parse_ss(input: &str) -> Result<Node, String> {
         name: node_name,
         enabled: true,
         proxy: p,
+        description: None,
+        dialer_proxy: None,
+        final_mask: None,
         spider_x: None,
         delay: None,
         quality: NodeQuality::default(),
@@ -1215,6 +1437,9 @@ fn parse_vmess(input: &str) -> Result<Node, String> {
         name: name.to_owned(),
         enabled: true,
         proxy: p,
+        description: None,
+        dialer_proxy: None,
+        final_mask: None,
         spider_x: None,
         delay: None,
         quality: NodeQuality::default(),
@@ -2150,6 +2375,28 @@ mod tests {
         }
         assert!(import_subscription(&uri.replace("type=ws", "type=invalid_proto")).is_err());
         assert!(import_subscription(&uri.replace("type=ws", "other=required&type=ws")).is_err());
+    }
+    #[test]
+    fn header_custom_fm_is_parsed_natively() {
+        let mqtt_fm = r#"{"tcp":[{"settings":{"clients":[[{"delay":0,"packet":"101800044d51545404020000000c","type":"hex"},{"delay":0,"rand":12,"randRange":"97-122","type":"array"}]],"errors":[],"servers":[[{"delay":0,"packet":"20020000","type":"hex"}]]},"type":"header-custom"}]}"#;
+        let parsed = parse_header_custom_fm(mqtt_fm).unwrap().expect("mask");
+        assert_eq!(parsed.client_parts.len(), 2);
+        assert_eq!(parsed.expected_server, vec![0x20, 0x02, 0x00, 0x00]);
+        assert!(parse_header_custom_fm("{}").unwrap().is_none());
+
+        let encoded = url::form_urlencoded::byte_serialize(mqtt_fm.as_bytes()).collect::<String>();
+        let uri = URI.replace("type=ws", &format!("fm={encoded}&type=tcp"));
+        let report = import_subscription(&uri).unwrap();
+        assert_eq!(report.nodes.len(), 1);
+        assert!(report.warnings.is_empty());
+        assert!(report.skipped.is_empty());
+        assert_eq!(report.nodes[0].final_mask.as_deref(), Some(mqtt_fm));
+
+        let empty_uri = URI.replace("type=ws", "fm=%7B%7D&type=tcp");
+        let empty_report = import_subscription(&empty_uri).unwrap();
+        assert_eq!(empty_report.nodes.len(), 1);
+        assert!(empty_report.warnings.is_empty());
+        assert!(empty_report.nodes[0].final_mask.is_none());
     }
     #[test]
     fn direct_rules_are_validated() {

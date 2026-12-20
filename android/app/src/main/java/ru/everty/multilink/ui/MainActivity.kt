@@ -227,9 +227,10 @@ class MainActivity : AppCompatActivity() {
 
     fun startQrScan() {
         val options = ScanOptions().apply {
+            setCaptureActivity(QrScannerActivity::class.java)
             setPrompt("Наведите камеру на QR-код подписки или ТВ")
             setBeepEnabled(true)
-            setOrientationLocked(false)
+            setOrientationLocked(true)
         }
         qrScannerLauncher.launch(options)
     }

@@ -10,6 +10,24 @@ pub struct Subscription {
     pub expires_at: Option<u64>,
 }
 
+/// Decode subscription response header values such as `profile-title` and `announce`,
+/// supporting both plain UTF-8 strings and `base64:<encoded>` payloads.
+pub fn decode_header_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(encoded) = trimmed
+        .strip_prefix("base64:")
+        .or_else(|| trimmed.strip_prefix("BASE64:"))
+    {
+        if let Some(decoded) = decode_base64_str(encoded.trim()) {
+            let clean = decoded.trim();
+            if !clean.is_empty() {
+                return clean.to_owned();
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
 pub fn subscription_url(input: &str) -> Result<String, String> {
     let input = input.trim();
     let url = Url::parse(input).map_err(|_| "Введите HTTPS-ссылку подписки")?;
@@ -154,6 +172,13 @@ pub fn update_subscription(
                     known.name = name;
                 }
             }
+            if node.description.is_some() {
+                known.description = node.description;
+            }
+            if known.dialer_proxy.is_none() && node.dialer_proxy.is_some() {
+                known.dialer_proxy = node.dialer_proxy;
+            }
+            known.final_mask = node.final_mask;
             known.spider_x = node.spider_x;
             if !known.subscription_ids.contains(&id) {
                 known.subscription_ids.push(id);

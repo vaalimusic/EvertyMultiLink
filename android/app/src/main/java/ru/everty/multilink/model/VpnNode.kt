@@ -19,7 +19,8 @@ data class VpnNode(
     var isSelected: Boolean = false,
     val rawUri: String = "",
     var subscriptionId: String? = null,
-    val outbound: Map<String, Any>? = null
+    val outbound: Map<String, Any>? = null,
+    val finalMask: String? = null
 ) {
     fun getDisplayDetails(): String {
         val proto = outbound?.get("type")?.toString()?.uppercase() ?: "VLESS"

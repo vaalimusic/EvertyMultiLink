@@ -93,6 +93,17 @@ fn xray_config(value: &serde_json::Value, lenient: bool) -> Result<Vec<Node>, St
         }
     };
 
+    let description = [
+        value["meta"]["serverDescription"].as_str(),
+        value["description"].as_str(),
+        value["note"].as_str(),
+        value["comment"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|s| !s.is_empty() && *s != remarks)
+    .map(str::to_owned);
     let mut result = Vec::new();
     for outbound in proxy_entries {
         let proto = outbound["protocol"].as_str().unwrap_or("");
@@ -107,7 +118,10 @@ fn xray_config(value: &serde_json::Value, lenient: bool) -> Result<Vec<Node>, St
         };
         match parsed {
             Ok(batch) => {
-                for n in batch {
+                for mut n in batch {
+                    if n.description.is_none() {
+                        n.description = description.clone();
+                    }
                     result.push(n);
                     if result.len() > 2000 {
                         return Err("Лимит — 2000 серверов".into());
@@ -430,6 +444,9 @@ fn node(name: &str, proxy: serde_json::Value) -> Result<Vec<Node>, String> {
         name: name.into(),
         enabled: true,
         proxy,
+        description: None,
+        dialer_proxy: None,
+        final_mask: None,
         spider_x: None,
         delay: None,
         quality: NodeQuality::default(),

@@ -51,6 +51,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Files]
 Source: "{#StageDir}\multilink-app.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\mihomo.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\Everty-MultiLink.LICENSE.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion
 Source: "{#StageDir}\Mihomo.LICENSE.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion
 Source: "{#StageDir}\Meta-Rules-Dat.LICENSE.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion

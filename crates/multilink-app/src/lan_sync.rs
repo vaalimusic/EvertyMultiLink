@@ -49,11 +49,21 @@ pub fn detect_lan_ip() -> String {
     return macos_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
     #[cfg(not(target_os = "macos"))]
     {
+        if let Some(ip) = multilink_platform::lan_ipv4() {
+            let s = ip.to_string();
+            if !s.starts_with("198.18.") && !s.starts_with("198.19.") && !s.starts_with("127.") {
+                return s;
+            }
+        }
         if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
             if socket.connect("8.8.8.8:80").is_ok() {
                 if let Ok(addr) = socket.local_addr() {
                     let ip = addr.ip().to_string();
-                    if ip != "0.0.0.0" {
+                    if ip != "0.0.0.0"
+                        && !ip.starts_with("198.18.")
+                        && !ip.starts_with("198.19.")
+                        && !ip.starts_with("127.")
+                    {
                         return ip;
                     }
                 }
@@ -87,7 +97,7 @@ pub fn start_lan_sync(tx: Sender<IncomingConfig>) -> Result<LanSyncSession, Stri
 
     let ip = detect_lan_ip();
     if ip == "127.0.0.1" {
-        return Err("Не найден адрес локальной сети. Подключите Mac к Wi‑Fi или Ethernet".into());
+        return Err("Не найден адрес локальной сети. Подключите устройство к Wi‑Fi или Ethernet".into());
     }
     let url = format!("http://{ip}:{port}?pin={pin}");
     let running = Arc::new(AtomicBool::new(true));
@@ -167,7 +177,7 @@ document.getElementById('transfer').addEventListener('submit', async (event) => 
   const button = form.querySelector('button');
   const result = document.getElementById('result');
   button.disabled = true;
-  result.textContent = 'Проверка и импорт на Mac…';
+  result.textContent = 'Проверка и импорт на ПК…';
   try {{
     const response = await fetch('/api/import', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
       body: JSON.stringify({{pin: form.elements.pin.value, config: form.elements.config.value}})}});
@@ -176,7 +186,7 @@ document.getElementById('transfer').addEventListener('submit', async (event) => 
     result.style.color = data.ok ? (data.warnings.length ? '#F1C25C' : '#6FE6B4') : '#FF9B9B';
     if (data.ok) form.elements.config.value = '';
   }} catch (error) {{
-    result.textContent = 'Нет подтверждения от Mac. Проверьте результат в приложении и доступ к локальной сети.';
+    result.textContent = 'Нет подтверждения от ПК. Проверьте результат в приложении и доступ к локальной сети.';
   }} finally {{ button.disabled = false; }}
 }});
 </script>
@@ -299,7 +309,7 @@ document.getElementById('transfer').addEventListener('submit', async (event) => 
                         }
                     }
                     Err(_) => {
-                        break serde_json::json!({"ok":false,"error":"Не получено подтверждение импорта. Проверьте результат на Mac"})
+                        break serde_json::json!({"ok":false,"error":"Не получено подтверждение импорта. Проверьте результат в приложении"})
                     }
                 }
             };

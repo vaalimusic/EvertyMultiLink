@@ -5,6 +5,7 @@ pub mod server_diagnostics;
 pub use server_diagnostics::*;
 mod access;
 pub use access::*;
+mod header_custom;
 mod lan_discovery;
 pub use lan_discovery::expand_lan_link;
 pub mod zero_shadow;
@@ -84,6 +85,14 @@ pub fn lan_gateway_ip() -> Option<std::net::Ipv4Addr> {
 }
 
 pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
+    config_with_masks(settings, secret, None)
+}
+
+fn config_with_masks(
+    settings: &Settings,
+    secret: &str,
+    mut hub: Option<&mut header_custom::HeaderCustomHub>,
+) -> Result<String, String> {
     let mut effective = settings.clone();
     multilink_core::exclude_expired_access(&mut effective);
     let settings = &effective;
@@ -93,10 +102,90 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
     }
     let proxy_names = runtime_proxy_names(&nodes);
     let mut proxies = Vec::new();
+    let mut hc_listeners: Vec<Value> = Vec::new();
+    let mut active_hc_keys = std::collections::HashSet::new();
+    let mut active_hc_relays = std::collections::HashSet::new();
+    let mut need_hc_direct = false;
+    let mut direct_listener_added = false;
+    let mut relay_listeners_added = std::collections::HashSet::new();
     for node in &nodes {
         let mut p = serde_json::to_value(&node.proxy).map_err(|_| "Ошибка конфигурации узла")?;
         p["name"] = json!(proxy_names[&node.name]);
+        let valid_relay = node
+            .dialer_proxy
+            .as_deref()
+            .and_then(|relay| {
+                let relay_runtime = proxy_names.get(relay)?;
+                multilink_core::validate_dialer_proxy_chain(&settings.nodes, &node.name, relay)
+                    .ok()
+                    .map(|_| relay_runtime.clone())
+            });
+        let mask_opt = match node.final_mask.as_deref() {
+            Some(raw) => multilink_core::parse_header_custom_fm(raw)?,
+            None => None,
+        };
+        if let (Some(mask), Some(raw_fm), Some(hub_ref)) = (mask_opt, node.final_mask.as_deref(), hub.as_deref_mut()) {
+            let target_host = p
+                .get("server")
+                .and_then(Value::as_str)
+                .ok_or("У узла с header-custom отсутствует server")?
+                .to_owned();
+            let target_port = p
+                .get("port")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or("У узла с header-custom отсутствует корректный port")?;
+            let socks_port = if let Some(relay_runtime) = valid_relay.as_deref() {
+                let port = hub_ref.relay_socks_port(relay_runtime)?;
+                active_hc_relays.insert(relay_runtime.to_owned());
+                if relay_listeners_added.insert(relay_runtime.to_owned()) {
+                    hc_listeners.push(json!({
+                        "name": format!("__everty_hc_out_{port}"),
+                        "type": "socks",
+                        "listen": "127.0.0.1",
+                        "port": port,
+                        "proxy": relay_runtime,
+                        "udp": false,
+                    }));
+                }
+                port
+            } else {
+                let port = hub_ref.direct_socks_port()?;
+                need_hc_direct = true;
+                if !direct_listener_added {
+                    direct_listener_added = true;
+                    hc_listeners.push(json!({
+                        "name": "__everty_hc_direct",
+                        "type": "socks",
+                        "listen": "127.0.0.1",
+                        "port": port,
+                        "proxy": "DIRECT",
+                        "udp": false,
+                    }));
+                }
+                port
+            };
+            let key = header_custom::RelayKey {
+                target_host,
+                target_port,
+                mask_json: raw_fm.to_owned(),
+                socks_port,
+            };
+            let local_port = hub_ref.ensure_relay(key.clone(), mask)?;
+            active_hc_keys.insert(key);
+            p["server"] = json!("127.0.0.1");
+            p["port"] = json!(local_port);
+            p["udp"] = json!(false);
+            if let Some(obj) = p.as_object_mut() {
+                obj.remove("dialer-proxy");
+            }
+        } else if let Some(relay_runtime) = valid_relay {
+            p["dialer-proxy"] = json!(relay_runtime);
+        }
         proxies.push(p);
+    }
+    if let Some(hub_ref) = hub.as_deref_mut() {
+        hub_ref.retain_active(&active_hc_keys, &active_hc_relays, need_hc_direct);
     }
     // Keep Russian endpoints available for explicit COUNTRY-RU rules, but out
     // of the default pool so low-latency local nodes cannot capture VPN traffic.
@@ -128,7 +217,7 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
             group["tolerance"] = json!(settings.smart_tolerance.max(10));
             group["interval"] = json!(15);
             group["max-failed-times"] = json!(1);
-            group["timeout"] = json!(2500);
+            group["timeout"] = json!(4500);
             group["expected-status"] = json!("204/200");
             group.as_object_mut().unwrap().remove("strategy");
         }
@@ -175,7 +264,7 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
             "interval": 15,
             "tolerance": settings.smart_tolerance.max(10),
             "max-failed-times": 1,
-            "timeout": 2500,
+            "timeout": 4500,
             "lazy": false,
             "expected-status": "204/200"
         }));
@@ -191,7 +280,7 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
             "url": "https://www.gstatic.com/generate_204",
             "interval": 20,
             "tolerance": 25,
-            "timeout": 2500,
+            "timeout": 4500,
             "lazy": false
         }));
     }
@@ -275,7 +364,7 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
                     "proxies": default_nodes.iter().map(|n| &proxy_names[&n.name]).collect::<Vec<_>>(),
                     "url": format!("https://{domain}/"),
                     "interval": 30,
-                    "timeout": 2500,
+                    "timeout": 4500,
                     "tolerance": settings.smart_tolerance.max(10),
                     "max-failed-times": 1,
                     "expected-status": "200-499",
@@ -288,7 +377,7 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
     }
     let mut config = json!({
         "mixed-port": PORT, "bind-address": "127.0.0.1", "allow-lan": false,
-        "mode": "rule", "log-level": "silent", "ipv6": false,
+        "mode": "rule", "log-level": "error", "ipv6": false,
         "tcp-concurrent": true,
         "unified-delay": true,
         "external-controller": format!("127.0.0.1:{CONTROLLER}"), "secret": secret,
@@ -334,6 +423,13 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
                     "AND,((IN-NAME,everty-lan),(IP-CIDR,{cidr})),REJECT"
                 )),
             );
+        }
+    }
+    if !hc_listeners.is_empty() {
+        if let Some(existing) = config.get_mut("listeners").and_then(Value::as_array_mut) {
+            existing.extend(hc_listeners);
+        } else {
+            config["listeners"] = Value::Array(hc_listeners);
         }
     }
     if settings.tun || rules.iter().any(|rule| rule.starts_with("PROCESS-")) {
@@ -409,8 +505,12 @@ pub fn config(settings: &Settings, secret: &str) -> Result<String, String> {
             config["dns"]["ipv6"] = json!(true);
             config["dns"]["listen"] = json!("127.0.0.1:53");
             config["dns"]["respect-rules"] = json!(true);
-            config["dns"]["proxy-server-nameserver"] =
-                json!(["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]);
+            config["dns"]["proxy-server-nameserver"] = json!([
+                "77.88.8.8",
+                "77.88.8.1",
+                "https://1.1.1.1/dns-query",
+                "https://8.8.8.8/dns-query"
+            ]);
         }
     }
     if rules
@@ -478,6 +578,7 @@ pub struct Engine {
     last: Option<(Instant, u64, u64)>,
     _job: Option<multilink_platform::ChildJob>,
     settings: Settings,
+    header_custom: header_custom::HeaderCustomHub,
     _lan_discovery: Option<lan_discovery::DiscoveryHost>,
 }
 #[derive(Default)]
@@ -556,8 +657,18 @@ impl Engine {
         }
         let path = dir.join(format!("session-{}.yaml", uuid::Uuid::new_v4()));
         Self::ensure_rule_data(settings)?;
+        #[cfg(windows)]
+        if settings.tun {
+            let bundled_wintun = binary.with_file_name("wintun.dll");
+            let runtime_wintun = dir.join("wintun.dll");
+            if bundled_wintun.is_file() && !runtime_wintun.is_file() {
+                let _ = std::fs::copy(&bundled_wintun, &runtime_wintun);
+            }
+        }
         let secret = uuid::Uuid::new_v4().to_string();
-        std::fs::write(&path, config(settings, &secret)?)
+        let mut header_custom = header_custom::HeaderCustomHub::new();
+        let initial_yaml = config_with_masks(settings, &secret, Some(&mut header_custom))?;
+        std::fs::write(&path, &initial_yaml)
             .map_err(|_| "Не удалось записать конфигурацию")?;
         let mut command = Command::new(binary);
         command
@@ -566,13 +677,50 @@ impl Engine {
             .arg("-f")
             .arg(&path)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
+        let log_tail: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let spawn_log_reader = |reader: Option<Box<dyn std::io::Read + Send>>, secret: String, tail: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>| {
+            if let Some(reader) = reader {
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, BufReader};
+                    for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let sanitized = if !secret.is_empty() {
+                            line.replace(&secret, "[redacted]")
+                        } else {
+                            line.to_owned()
+                        };
+                        let truncated: String = sanitized.chars().take(240).collect();
+                        if let Ok(mut buf) = tail.lock() {
+                            if buf.len() >= 12 {
+                                buf.pop_front();
+                            }
+                            buf.push_back(truncated);
+                        }
+                    }
+                });
+            }
+        };
+        let format_log_tail = |tail: &std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>| -> String {
+            let Ok(buf) = tail.lock() else {
+                return String::new();
+            };
+            if buf.is_empty() {
+                return String::new();
+            }
+            let joined = buf.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" | ");
+            format!(" · {joined}")
+        };
         let spawn = || -> Result<CoreChild, String> {
             #[cfg(target_os = "macos")]
             if settings.tun
@@ -582,16 +730,18 @@ impl Engine {
                     .iter()
                     .any(|rule| rule.starts_with("PROCESS-"))
             {
-                return multilink_platform::macos_network::NetworkSession::start_core(&config(
-                    settings, &secret,
-                )?)
-                .map(CoreChild::Elevated)
-                .map_err(|error| error.to_string());
+                return multilink_platform::macos_network::NetworkSession::start_core(&initial_yaml)
+                    .map(CoreChild::Elevated)
+                    .map_err(|error| error.to_string());
             }
-            command
-                .spawn()
-                .map(CoreChild::Local)
-                .map_err(|error| error.to_string())
+            let mut child = command.spawn().map_err(|error| error.to_string())?;
+            if let Some(stdout) = child.stdout.take() {
+                spawn_log_reader(Some(Box::new(stdout)), secret.clone(), log_tail.clone());
+            }
+            if let Some(stderr) = child.stderr.take() {
+                spawn_log_reader(Some(Box::new(stderr)), secret.clone(), log_tail.clone());
+            }
+            Ok(CoreChild::Local(child))
         };
         let mut spawn = spawn;
         let mut child = match spawn() {
@@ -623,6 +773,7 @@ impl Engine {
             last: None,
             _job: job,
             settings: settings.clone(),
+            header_custom,
             _lan_discovery: None,
         };
         let until = Instant::now() + Duration::from_secs(12);
@@ -635,8 +786,9 @@ impl Engine {
                             return Err(format!("Mihomo завершился ({status}): {reason}"));
                         }
                     }
+                    let detail = format_log_tail(&log_tail);
                     return Err(format!(
-                        "Mihomo отклонил конфигурацию или завершился ({status})"
+                        "Mihomo отклонил конфигурацию или завершился ({status}){detail}"
                     ));
                 }
                 Err(error) => return Err(format!("Не удалось проверить ядро Mihomo: {error}")),
@@ -664,7 +816,12 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        Err(if settings.tun { "Не удалось запустить TUN-адаптер за 12 секунд. Проверьте права администратора и другие VPN" } else { "Ядро не ответило за 12 секунд" }.into())
+        let detail = format_log_tail(&log_tail);
+        Err(if settings.tun {
+            format!("Не удалось запустить TUN-адаптер за 12 секунд. Проверьте права администратора и другие VPN{detail}")
+        } else {
+            format!("Ядро не ответило за 12 секунд{detail}")
+        })
     }
     fn get(&self, path: &str) -> Result<Value, String> {
         let url = format!("http://127.0.0.1:{CONTROLLER}/{path}");
@@ -762,7 +919,8 @@ impl Engine {
         candidate.disabled_rules = disabled.clone();
         candidate.policy = policy;
         Self::ensure_rule_data(&candidate)?;
-        self.apply_yaml(&config(&candidate, &self.secret)?)?;
+        let yaml = config_with_masks(&candidate, &self.secret, Some(&mut self.header_custom))?;
+        self.apply_yaml(&yaml)?;
         self.settings = candidate;
         let mut result = RoutingChange::default();
         if changed.iter().any(|rule| rule.starts_with("RULE-SET,")) {
@@ -821,9 +979,85 @@ impl Engine {
         let mut candidate = settings.clone();
         multilink_core::exclude_expired_access(&mut candidate);
         Self::ensure_rule_data(&candidate)?;
-        self.apply_yaml(&config(&candidate, &self.secret)?)?;
+        let yaml = config_with_masks(&candidate, &self.secret, Some(&mut self.header_custom))?;
+        self.apply_yaml(&yaml)?;
         self.settings = candidate;
         Ok(())
+    }
+    /// Probe real end-to-end latency for a node through Mihomo (automatically respects `dialer-proxy` chains).
+    pub fn probe_node_delay(&mut self, node_name: &str) -> Result<u64, String> {
+        let mut effective = self.settings.clone();
+        multilink_core::exclude_expired_access(&mut effective);
+        let nodes: Vec<_> = effective.nodes.iter().filter(|n| n.enabled).collect();
+        let names = runtime_proxy_names(&nodes);
+        let Some(runtime_name) = names.get(node_name).map(String::as_str) else {
+            return Err("Узел выключен или отсутствует в активной конфигурации ядра".into());
+        };
+        let encoded: String = runtime_name
+            .bytes()
+            .flat_map(|b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    vec![b as char]
+                } else {
+                    format!("%{b:02X}").chars().collect()
+                }
+            })
+            .collect();
+        let base_url = format!("http://127.0.0.1:{CONTROLLER}/proxies/{encoded}/delay");
+        let mut last_error = String::from("таймаут 6 сек");
+        let mut delay = None;
+        for probe_url in [
+            "https://www.gstatic.com/generate_204",
+            "https://www.apple.com/library/test/success.html",
+        ] {
+            match self
+                .client
+                .get(&base_url)
+                .bearer_auth(&self.secret)
+                .query(&[("url", probe_url), ("timeout", "6000"), ("expected", "200-399")])
+                .timeout(Duration::from_secs(7))
+                .send()
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Some(d) = resp
+                        .json::<Value>()
+                        .ok()
+                        .and_then(|body| body["delay"].as_u64())
+                        .filter(|&d| d > 0)
+                    {
+                        delay = Some(d);
+                        break;
+                    }
+                    last_error = "ядро вернуло пустую задержку".into();
+                }
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let msg = resp
+                        .json::<Value>()
+                        .ok()
+                        .and_then(|v| v["message"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    last_error = if msg.is_empty() {
+                        format!("HTTP {status}")
+                    } else {
+                        format!("HTTP {status}: {msg}")
+                    };
+                }
+                Err(e) => {
+                    last_error = if e.is_timeout() {
+                        "таймаут запроса к ядру".into()
+                    } else {
+                        format!("ошибка связи с ядром: {e}")
+                    };
+                }
+            }
+        }
+        if let Some(node) = self.settings.nodes.iter_mut().find(|n| n.name == node_name) {
+            node.delay = delay;
+            let stamp = format!("manual:{:?}", Instant::now());
+            node.quality.observe(&stamp, delay);
+        }
+        delay.ok_or(last_error)
     }
     pub fn is_alive(&mut self) -> bool {
         self.child
@@ -1187,6 +1421,9 @@ pub struct FetchedSubscription {
     pub upload_bytes: Option<u64>,
     pub download_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
+    pub profile_title: Option<String>,
+    pub announce: Option<String>,
+    pub hwid_limit_reached: bool,
 }
 
 pub fn fetch_subscription_full(url: &str, connected: bool) -> Result<FetchedSubscription, String> {
@@ -1282,6 +1519,21 @@ pub fn fetch_subscription_full(url: &str, connected: bool) -> Result<FetchedSubs
         }
     }
 
+    let profile_title = headers
+        .get("profile-title")
+        .and_then(|h| h.to_str().ok())
+        .map(multilink_core::decode_header_value)
+        .filter(|s| !s.is_empty());
+    let announce = headers
+        .get("announce")
+        .and_then(|h| h.to_str().ok())
+        .map(multilink_core::decode_header_value)
+        .filter(|s| !s.is_empty());
+    let hwid_limit_reached = headers
+        .get("x-hwid-max-devices-reached")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1");
+
     let mut bytes = Vec::new();
     response
         .take(4 * 1024 * 1024 + 1)
@@ -1291,12 +1543,27 @@ pub fn fetch_subscription_full(url: &str, connected: bool) -> Result<FetchedSubs
         return Err("Подписка превышает 4 МБ".into());
     }
     let body = String::from_utf8(bytes).map_err(|_| "Подписка не в UTF-8".to_string())?;
+    if body.trim().is_empty() {
+        if hwid_limit_reached {
+            if let Some(msg) = &announce {
+                return Err(format!("Подписка отклонена (лимит устройств): {msg}"));
+            }
+            return Err("Подписка отклонена: достигнут лимит устройств. Удалите лишнее устройство в панели провайдера".into());
+        }
+        if let Some(msg) = &announce {
+            return Err(format!("Подписка не вернула серверы: {msg}"));
+        }
+        return Err("Сервер подписки вернул пустой ответ (0 серверов)".into());
+    }
     Ok(FetchedSubscription {
         body,
         expire,
         upload_bytes,
         download_bytes,
         total_bytes,
+        profile_title,
+        announce,
+        hwid_limit_reached,
     })
 }
 

@@ -98,6 +98,10 @@ object ConfigParser {
             val flow = uri.getQueryParameter("flow") ?: ""
             val type = uri.getQueryParameter("type") ?: "tcp"
             val path = uri.getQueryParameter("path") ?: ""
+            val encryption = uri.getQueryParameter("encryption") ?: ""
+            val fm = uri.getQueryParameter("fm")
+            val useTls = security != "none"
+            val hasCustomEnc = encryption.isNotEmpty() && encryption != "none"
 
             var outbound: Map<String, Any>? = null
             if (type == "xhttp") {
@@ -112,16 +116,39 @@ object ConfigParser {
                     "uuid" to userInfo,
                     "network" to "xhttp",
                     "udp" to true,
-                    "tls" to true,
-                    "client-fingerprint" to "chrome",
+                    "tls" to useTls,
                     "xhttp-opts" to xhttpOpts
                 )
-                if (sni.isNotEmpty()) out["servername"] = sni
+                if (useTls) {
+                    out["client-fingerprint"] = "chrome"
+                    if (sni.isNotEmpty()) out["servername"] = sni
+                }
                 if (flow.isNotEmpty()) out["flow"] = flow
+                if (hasCustomEnc) out["encryption"] = encryption
                 if (security == "reality" && pbk.isNotEmpty()) {
                     val ro = mutableMapOf<String, Any>("public-key" to pbk)
                     if (sid.isNotEmpty()) ro["short-id"] = sid
                     out["reality-opts"] = ro
+                }
+                outbound = out
+            } else if (!useTls || hasCustomEnc) {
+                val out = mutableMapOf<String, Any>(
+                    "type" to "vless",
+                    "server" to host,
+                    "port" to port,
+                    "uuid" to userInfo,
+                    "network" to type.ifEmpty { "tcp" },
+                    "udp" to fm.isNullOrBlank(),
+                    "tls" to useTls
+                )
+                if (useTls) {
+                    out["client-fingerprint"] = "chrome"
+                    if (sni.isNotEmpty()) out["servername"] = sni
+                }
+                if (flow.isNotEmpty()) out["flow"] = flow
+                if (hasCustomEnc) out["encryption"] = encryption
+                if (path.isNotEmpty() && type == "ws") {
+                    out["ws-opts"] = mapOf("path" to path)
                 }
                 outbound = out
             }
@@ -141,7 +168,8 @@ object ConfigParser {
                 type = type,
                 path = path,
                 rawUri = uriString,
-                outbound = outbound
+                outbound = outbound,
+                finalMask = fm?.takeIf { it.isNotBlank() && it.trim() != "{}" }
             )
         } catch (e: Exception) {
             null

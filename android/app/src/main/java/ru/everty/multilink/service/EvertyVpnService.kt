@@ -327,6 +327,7 @@ class EvertyVpnService : VpnService() {
         connectivityManager = null
 
         runCatching { Tun2Socks.stop() }.onFailure { Log.e(TAG, "Error stopping Tun2Socks: ${it.message}") }
+        runCatching { ru.everty.multilink.core.HeaderCustomHub.stopAll() }
         runCatching {
             mihomoProcess?.let {
                 it.destroy()

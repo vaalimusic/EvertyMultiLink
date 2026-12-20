@@ -435,6 +435,12 @@ impl Canvas<'_> {
             | Action::OpenAntigravityServersCheck
             | Action::RunAntigravityServersCheck
             | Action::PingServer(_)
+            | Action::OpenServerChain(_)
+            | Action::CloseServerChain(_)
+            | Action::SetServerRelay(_, _)
+            | Action::ChainPage(_)
+            | Action::CycleServerRelay(_)
+            | Action::ClearServerRelay(_)
             | Action::CheckSingleAntigravityServer(_)
             | Action::SelectAntigravityServer(_)
             | Action::AntigravityCheckPage(_) => !self.busy,
@@ -985,7 +991,6 @@ impl App {
         c.text(26.0, 105.0, "РАБОЧЕЕ ПРОСТРАНСТВО", 10.0, MUTED, true);
         for (i, (page, icon, label)) in [
             (Page::Dashboard, "◈", "Обзор"),
-            (Page::Access, "", "Доступ"),
             (Page::Servers, "≡", "Серверы"),
             (Page::Subscriptions, "↗", "Подписки"),
             (Page::Routing, "⇄", "Маршрутизация"),
@@ -1237,7 +1242,7 @@ impl App {
                 c.text(
                     x + 24.0,
                     400.0,
-                    "multilink.tolkovmeste.com",
+                    "Добавьте подписку или сервер",
                     17.0,
                     TEXT,
                     true,
@@ -1636,21 +1641,7 @@ impl App {
                         MUTED,
                         false,
                     );
-                    if self
-                        .settings
-                        .access
-                        .as_ref()
-                        .is_some_and(|a| a.subscription_id == source.id)
-                        && self.connected
-                    {
-                        c.icon_button(
-                            x + width - 70.0,
-                            y,
-                            18,
-                            Action::Nav(Page::Access),
-                            "Открыть мой доступ",
-                        );
-                    } else if self.refreshing_subscription != Some(source.id) {
+                    if self.refreshing_subscription != Some(source.id) {
                         c.icon_button(
                             x + width - 70.0,
                             y,
@@ -1669,11 +1660,6 @@ impl App {
                         Action::RenameSubscription(source.id),
                         false,
                     );
-                    let managed = self
-                        .settings
-                        .access
-                        .as_ref()
-                        .is_some_and(|a| a.subscription_id == source.id);
                     if let Some(expiry) = source.expires_at {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -1701,11 +1687,7 @@ impl App {
                             false,
                         );
                     }
-                    let (label, action) = if managed {
-                        ("Мой доступ", Action::Nav(Page::Access))
-                    } else {
-                        ("Изменить URL", Action::EditSubscriptionUrl(source.id))
-                    };
+                    let (label, action) = ("Изменить URL", Action::EditSubscriptionUrl(source.id));
                     c.button(x + 140.0, y + 53.0, 130.0, label, action, false);
                     c.button(
                         x + 278.0,
@@ -2288,9 +2270,19 @@ impl App {
                         let target_label = match target {
                             "DIRECT" => i18n::tr(language, "Напрямую").into_owned(),
                             "MULTILINK" => i18n::tr(language, "Через VPN").into_owned(),
-                            _ => multilink_core::server_route_name(target).unwrap_or_else(|| {
-                                target.strip_prefix("COUNTRY-").unwrap_or(target).to_owned()
-                            }),
+                            _ => {
+                                let name = multilink_core::server_route_name(target).unwrap_or_else(|| {
+                                    target.strip_prefix("COUNTRY-").unwrap_or(target).to_owned()
+                                });
+                                let chained = self.settings.nodes.iter().any(|n| {
+                                    n.name == name && n.dialer_proxy.is_some()
+                                });
+                                if chained {
+                                    format!("⇄ {name}")
+                                } else {
+                                    name
+                                }
+                            }
                         };
                         c.rect(
                             route_x,
@@ -3286,6 +3278,366 @@ impl App {
                 self.hits = c.hits;
                 return c.b.finish();
             }
+            if let Modal::ServerChain(node_idx) = modal {
+                let modal_w = 700.0;
+                let modal_h = 520.0;
+                let sx = (w - modal_w) / 2.0;
+                let sy = (h - modal_h) / 2.0;
+                c.card(sx, sy, modal_w, modal_h);
+
+                let target_node = self.settings.nodes.get(*node_idx);
+                let target_name = target_node.map(|n| n.name.as_str()).unwrap_or("Сервер");
+                let relay_name = target_node.and_then(|n| n.dialer_proxy.as_deref());
+                let relay_node = relay_name
+                    .and_then(|r| self.settings.nodes.iter().find(|n| n.name == r));
+
+                c.text(
+                    sx + 24.0,
+                    sy + 18.0,
+                    &format!("Двойной туннель: {}", shortened(target_name, 30)),
+                    18.0,
+                    TEXT,
+                    true,
+                );
+                let sub = if self.connected {
+                    "Изменения применяются сразу без отключения VPN"
+                } else {
+                    "Выберите промежуточный сервер (вход → выход → интернет)"
+                };
+                c.text(sx + 24.0, sy + 44.0, sub, 12.0, if self.connected { ACCENT } else { MUTED }, false);
+                c.button(
+                    sx + modal_w - 116.0,
+                    sy + 16.0,
+                    92.0,
+                    "Назад",
+                    Action::CloseServerChain(*node_idx),
+                    false,
+                );
+
+                // Visual route diagram card
+                let dy = sy + 72.0;
+                let dw = modal_w - 48.0;
+                let dh = 112.0;
+                c.card(sx + 24.0, dy, dw, dh);
+
+                let node_status = |n: Option<&multilink_core::Node>| -> (Color, String) {
+                    match n {
+                        Some(node) if node.delay.is_some() => {
+                            let d = node.delay.unwrap();
+                            let col = if d < 250 { ACCENT } else { WARNING };
+                            (col, format!("{d} ms"))
+                        }
+                        Some(node)
+                            if self.connected && node.quality.history.last() == Some(&0) =>
+                        {
+                            (DANGER, "недоступен".into())
+                        }
+                        Some(node) if node.quality.latency_ms > 0.0 => {
+                            (MUTED, format!("~{:.0} ms", node.quality.latency_ms))
+                        }
+                        Some(_) => (MUTED, "не проверялся".into()),
+                        None => (DANGER, "не найден".into()),
+                    }
+                };
+                let (target_col, target_ping) = node_status(target_node);
+                let (relay_col, relay_ping) = if relay_name.is_some() {
+                    node_status(relay_node)
+                } else {
+                    (MUTED, String::new())
+                };
+
+                let box_y = dy + 22.0;
+                let box_h = 54.0;
+                let draw_hop = |c: &mut Canvas<'_>, bx: f64, bw: f64, top: &str, bottom: &str, border: Color, active_dot: bool| {
+                    let r = LogicalRect::from_xywh(bx, box_y, bw, box_h);
+                    c.b.fill_rect(r, Color::rgba(20, 27, 36, 255), 8.0);
+                    c.b.stroke_rect(r, border, 1.5, 8.0);
+                    c.b.push_clip(r);
+                    if active_dot {
+                        c.rect(bx + 10.0, box_y + 13.0, 7.0, 7.0, border, 3.5);
+                        c.text(bx + 22.0, box_y + 7.0, top, 12.0, TEXT, true);
+                    } else {
+                        c.text(bx + 12.0, box_y + 7.0, top, 12.0, TEXT, true);
+                    }
+                    c.text(bx + 12.0, box_y + 29.0, bottom, 11.0, border, true);
+                    let _ = c.b.pop_clip();
+                };
+                let draw_arrow = |c: &mut Canvas<'_>, x1: f64, x2: f64, col: Color| {
+                    let my = box_y + box_h / 2.0;
+                    c.rect(x1, my - 1.5, (x2 - x1 - 6.0).max(4.0), 3.0, col, 1.5);
+                    c.text(x2 - 12.0, my - 9.0, "▸", 14.0, col, true);
+                };
+
+                let left_x = sx + 40.0;
+                let dev_w = 104.0;
+                let net_w = 96.0;
+                let net_x = sx + 24.0 + dw - 16.0 - net_w;
+                draw_hop(&mut c, left_x, dev_w, "Устройство", "клиент", ACCENT, true);
+                if let Some(rn) = relay_name {
+                    let r_w = 166.0;
+                    let t_w = 166.0;
+                    let r_x = left_x + dev_w + 30.0;
+                    let t_x = r_x + r_w + 30.0;
+                    draw_arrow(&mut c, left_x + dev_w + 4.0, r_x - 2.0, relay_col);
+                    draw_hop(
+                        &mut c,
+                        r_x,
+                        r_w,
+                        &shortened(rn, 16),
+                        &format!("вход · {relay_ping}"),
+                        relay_col,
+                        true,
+                    );
+                    draw_arrow(&mut c, r_x + r_w + 4.0, t_x - 2.0, target_col);
+                    draw_hop(
+                        &mut c,
+                        t_x,
+                        t_w,
+                        &shortened(target_name, 16),
+                        &format!("выход · {target_ping}"),
+                        target_col,
+                        true,
+                    );
+                    draw_arrow(&mut c, t_x + t_w + 4.0, net_x - 2.0, target_col);
+                } else {
+                    let t_w = 216.0;
+                    let t_x = left_x + dev_w + (net_x - (left_x + dev_w) - t_w) / 2.0;
+                    draw_arrow(&mut c, left_x + dev_w + 4.0, t_x - 2.0, target_col);
+                    draw_hop(
+                        &mut c,
+                        t_x,
+                        t_w,
+                        &shortened(target_name, 22),
+                        &format!("напрямую · {target_ping}"),
+                        target_col,
+                        true,
+                    );
+                    draw_arrow(&mut c, t_x + t_w + 4.0, net_x - 2.0, target_col);
+                }
+                let net_col = if target_node.and_then(|n| n.delay).is_some() {
+                    ACCENT
+                } else if self.connected
+                    && target_node.is_some_and(|n| n.quality.history.last() == Some(&0))
+                {
+                    DANGER
+                } else {
+                    MUTED
+                };
+                draw_hop(&mut c, net_x, net_w, "Интернет", "выход IP", net_col, true);
+
+                let verdict = match (relay_name, target_node.and_then(|n| n.delay), relay_node.and_then(|n| n.delay)) {
+                    (Some(_), Some(td), _) => (format!("● Цепочка работает · общий пинг {td} ms"), ACCENT),
+                    (Some(rn), None, None)
+                        if self.connected
+                            && relay_node.is_some_and(|n| n.quality.history.last() == Some(&0)) =>
+                    {
+                        (format!("✕ Промежуточный сервер «{}» не отвечает", shortened(rn, 22)), DANGER)
+                    }
+                    (Some(_), None, _)
+                        if self.connected
+                            && target_node.is_some_and(|n| n.quality.history.last() == Some(&0)) =>
+                    {
+                        let detail = self
+                            .last_ping_error
+                            .as_deref()
+                            .map(|e| format!(" ({})", shortened(e, 48)))
+                            .unwrap_or_default();
+                        (format!("✕ Цепочка не отвечает{detail}"), DANGER)
+                    }
+                    (Some(_), None, _) => {
+                        ("○ Нажмите «⚡ Проверить», чтобы измерить реальную задержку цепочки".into(), MUTED)
+                    }
+                    (None, Some(td), _) => (format!("● Прямое подключение работает · {td} ms"), ACCENT),
+                    (None, None, _)
+                        if self.connected
+                            && target_node.is_some_and(|n| n.quality.history.last() == Some(&0)) =>
+                    {
+                        let detail = self
+                            .last_ping_error
+                            .as_deref()
+                            .map(|e| format!(" ({})", shortened(e, 42)))
+                            .unwrap_or_default();
+                        (format!("✕ Напрямую не отвечает{detail} — попробуйте цепочку ниже"), WARNING)
+                    }
+                    (None, None, _) => ("○ Прямое подключение (без промежуточного сервера)".into(), MUTED),
+                };
+                c.text(sx + 40.0, dy + 86.0, &verdict.0, 12.0, verdict.1, true);
+
+                // Action bar for chain modal
+                let ay = sy + 196.0;
+                c.button(
+                    sx + 24.0,
+                    ay,
+                    148.0,
+                    "Напрямую (сброс)",
+                    Action::SetServerRelay(*node_idx, None),
+                    relay_name.is_none(),
+                );
+                c.button(
+                    sx + 182.0,
+                    ay,
+                    136.0,
+                    "⚡ Проверить",
+                    Action::PingServer(*node_idx),
+                    false,
+                );
+
+                // Build candidate relay list sorted by availability
+                let mut candidates: Vec<(usize, &multilink_core::Node)> = self
+                    .settings
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, n)| {
+                        *i != *node_idx
+                            && n.enabled
+                            && multilink_core::validate_dialer_proxy_chain(
+                                &self.settings.nodes,
+                                target_name,
+                                &n.name,
+                            )
+                            .is_ok()
+                    })
+                    .collect();
+                candidates.sort_by_key(|(_, n)| {
+                    let avail = if n.delay.is_some() {
+                        0
+                    } else if self.connected && n.quality.history.last() == Some(&0) {
+                        3
+                    } else if n.quality.latency_ms > 0.0 {
+                        1
+                    } else {
+                        2
+                    };
+                    let sort_ms = n
+                        .delay
+                        .unwrap_or_else(|| {
+                            if n.quality.latency_ms > 0.0 {
+                                n.quality.latency_ms as u64
+                            } else {
+                                u64::MAX
+                            }
+                        });
+                    (avail, sort_ms)
+                });
+                let alive_count = candidates.iter().filter(|(_, n)| n.delay.is_some()).count();
+
+                let per_page = 12usize;
+                let pages = candidates.len().div_ceil(per_page).max(1);
+                let page = self.chain_page.min(pages - 1);
+                if pages > 1 {
+                    c.text(
+                        sx + modal_w - 224.0,
+                        ay + 10.0,
+                        &format!("{} / {}", page + 1, pages),
+                        12.0,
+                        MUTED,
+                        false,
+                    );
+                    if page > 0 {
+                        c.button(sx + modal_w - 168.0, ay, 64.0, "←", Action::ChainPage(page - 1), false);
+                    }
+                    if page + 1 < pages {
+                        c.button(sx + modal_w - 94.0, ay, 64.0, "→", Action::ChainPage(page + 1), false);
+                    }
+                }
+
+                // 2-column relay picker list
+                let list_y = sy + 244.0;
+                c.card(sx + 24.0, list_y, modal_w - 48.0, 250.0);
+                c.text(
+                    sx + 40.0,
+                    list_y + 12.0,
+                    "ВЫБЕРИТЕ ПРОМЕЖУТОЧНЫЙ СЕРВЕР (ДОСТУПНЫЕ ПЕРВЫМИ)",
+                    10.0,
+                    MUTED,
+                    true,
+                );
+                let count_label = format!("ДОСТУПНО: {alive_count} / {}", candidates.len());
+                c.text(
+                    sx + modal_w - 170.0,
+                    list_y + 12.0,
+                    &count_label,
+                    10.0,
+                    if alive_count > 0 { ACCENT } else { MUTED },
+                    true,
+                );
+                if candidates.is_empty() {
+                    c.text(
+                        sx + 40.0,
+                        list_y + 60.0,
+                        "Нет других включённых серверов для построения цепочки.",
+                        13.0,
+                        MUTED,
+                        false,
+                    );
+                } else {
+                    for (local, (cand_idx, node)) in candidates
+                        .iter()
+                        .skip(page * per_page)
+                        .take(per_page)
+                        .enumerate()
+                    {
+                        let col = local / 6;
+                        let row = local % 6;
+                        let rx = sx + 36.0 + col as f64 * 318.0;
+                        let ry = list_y + 34.0 + row as f64 * 34.0;
+                        let rect = LogicalRect::from_xywh(rx, ry, 308.0, 30.0);
+                        let selected = relay_name == Some(node.name.as_str());
+                        let action = Action::SetServerRelay(*node_idx, Some(*cand_idx));
+                        let is_live = node.delay.is_some();
+                        if selected || c.hover == Some(action) {
+                            c.b.fill_rect(
+                                rect,
+                                if selected {
+                                    SOFT
+                                } else {
+                                    Color::rgba(29, 39, 51, 255)
+                                },
+                                6.0,
+                            );
+                        } else if is_live {
+                            c.b.fill_rect(rect, Color::rgba(20, 38, 34, 255), 6.0);
+                        }
+                        if selected {
+                            c.b.stroke_rect(rect, ACCENT, 1.5, 6.0);
+                        } else if let Some(d) = node.delay {
+                            let tint = if d < 250 {
+                                Color::rgba(111, 230, 180, 75)
+                            } else {
+                                Color::rgba(240, 180, 0, 75)
+                            };
+                            c.b.stroke_rect(rect, tint, 1.0, 6.0);
+                        }
+                        let (dot_col, ping_text, ping_col) = if let Some(d) = node.delay {
+                            let col = if d < 250 { ACCENT } else { WARNING };
+                            (col, format!("{d} ms"), col)
+                        } else if self.connected && node.quality.history.last() == Some(&0) {
+                            (DANGER, "✕".into(), DANGER)
+                        } else if node.quality.latency_ms > 0.0 {
+                            (MUTED, format!("~{:.0}", node.quality.latency_ms), MUTED)
+                        } else {
+                            (MUTED, "—".into(), MUTED)
+                        };
+                        c.rect(rx + 10.0, ry + 11.5, 7.0, 7.0, dot_col, 3.5);
+                        let name_color = if selected {
+                            ACCENT
+                        } else if self.connected && node.delay.is_none() && node.quality.history.last() == Some(&0) {
+                            MUTED
+                        } else {
+                            TEXT
+                        };
+                        c.text(rx + 24.0, ry + 6.0, &shortened(&node.name, 26), 12.5, name_color, selected);
+                        let sw = if ping_text.len() > 2 { 52.0 } else { 18.0 };
+                        c.text(rx + 308.0 - sw, ry + 7.0, &ping_text, 11.0, ping_col, true);
+                        c.hits.push((rect, action));
+                    }
+                }
+
+                self.input_rect = None;
+                self.hits = c.hits;
+                return c.b.finish();
+            }
             if let Modal::ServerDiagnostics(node_idx) = modal {
                 let modal_w = 720.0;
                 let modal_h = 560.0;
@@ -3387,10 +3739,19 @@ impl App {
                     );
                     c.draw_availability_bars(sx + 440.0, sy + 88.0, node, true);
 
+                    let has_chain = node.dialer_proxy.is_some();
                     c.button(
-                        sx + modal_w - 130.0,
+                        sx + modal_w - 224.0,
                         sy + 73.0,
-                        100.0,
+                        108.0,
+                        if has_chain { "⇄ Цепочка ●" } else { "⇄ Цепочка" },
+                        Action::OpenServerChain(*node_idx),
+                        has_chain,
+                    );
+                    c.button(
+                        sx + modal_w - 108.0,
+                        sy + 73.0,
+                        88.0,
                         "⚡ Пинг",
                         Action::PingServer(*node_idx),
                         false,
@@ -4422,7 +4783,7 @@ impl App {
                 c.text(
                     mx + 25.0,
                     my + 48.0,
-                    "Страны определяются по названиям включённых серверов.",
+                    "● доступен  ·  ○ не проверялся  ·  ✕ недоступен",
                     12.0,
                     MUTED,
                     false,
@@ -4477,22 +4838,58 @@ impl App {
                             5.0,
                         );
                     }
-                    let value = if label.starts_with("Регион ") {
+                    let matched_node = self
+                        .settings
+                        .nodes
+                        .iter()
+                        .find(|n| multilink_core::server_route_target(&n.name) == *id);
+                    let (dot_color, status_text, status_color, text_color) =
+                        if let Some(node) = matched_node {
+                            if let Some(delay) = node.delay {
+                                let color = if delay < 250 { ACCENT } else { WARNING };
+                                (Some(color), Some(format!("{delay} ms")), color, if selected { ACCENT } else { TEXT })
+                            } else if self.connected && node.quality.history.last() == Some(&0) {
+                                (Some(DANGER), Some("✕".into()), DANGER, if selected { ACCENT } else { MUTED })
+                            } else if node.quality.latency_ms > 0.0 {
+                                (Some(MUTED), Some(format!("~{:.0}", node.quality.latency_ms)), MUTED, if selected { ACCENT } else { TEXT })
+                            } else {
+                                (Some(MUTED), Some("—".into()), MUTED, if selected { ACCENT } else { TEXT })
+                            }
+                        } else {
+                            (None, None, MUTED, if selected { ACCENT } else { TEXT })
+                        };
+                    let base_value = if label.starts_with("Регион ") {
                         label.clone()
                     } else if let Some(code) = id.strip_prefix("COUNTRY-") {
                         format!("{code}  ·  {label}")
                     } else {
                         label.clone()
                     };
+                    let value = if matched_node.is_some_and(|n| n.dialer_proxy.is_some()) {
+                        format!("⇄ {base_value}")
+                    } else {
+                        base_value
+                    };
                     c.b.push_clip(rect);
+                    let text_x = if let Some(color) = dot_color {
+                        c.rect(rx + 9.0, ry + 9.0, 7.0, 7.0, color, 3.5);
+                        rx + 22.0
+                    } else {
+                        rx + 10.0
+                    };
+                    let max_chars = if status_text.is_some() { 26 } else { 35 };
                     c.text(
-                        rx + 10.0,
+                        text_x,
                         ry + 3.0,
-                        &shortened(&value, 35),
+                        &shortened(&value, max_chars),
                         13.0,
-                        if selected { ACCENT } else { TEXT },
+                        text_color,
                         selected,
                     );
+                    if let Some(st) = status_text {
+                        let sw = if st.len() > 2 { 52.0 } else { 18.0 };
+                        c.text(rx + 302.0 - sw, ry + 4.0, &st, 11.0, status_color, true);
+                    }
                     let _ = c.b.pop_clip();
                     c.hits.push((rect, action));
                 }
@@ -4750,19 +5147,31 @@ fn server_list(
         c.draw_availability_bars(col_delay - 52.0, ry + 6.0, node, connected);
         let is_ru = multilink_core::is_russian_node(node);
         let quality_text = if is_ru {
-            "🇷🇺 Локальный RU-узел (прямой доступ / вне пула умного режима)".to_string()
+            if let Some(desc) = node.description.as_deref().filter(|s| !s.is_empty()) {
+                format!("🇷🇺 {desc}")
+            } else {
+                "🇷🇺 Локальный RU-узел (прямой доступ / вне пула умного режима)".to_string()
+            }
         } else {
-            node.quality
-                .score()
-                .map(|score| {
-                    format!(
-                        "{}{} / 100 · {} проверок",
-                        if node.quality.samples < 3 { "≈" } else { "" },
-                        score,
-                        node.quality.samples
-                    )
-                })
-                .unwrap_or_else(|| "Оценка появится после проверок подключения".into())
+            let quality = node.quality.score().map(|score| {
+                format!(
+                    "{}{} / 100 · {} проверок",
+                    if node.quality.samples < 3 { "≈" } else { "" },
+                    score,
+                    node.quality.samples
+                )
+            });
+            match (node.description.as_deref().filter(|s| !s.is_empty()), quality) {
+                (Some(desc), Some(q)) => format!("{desc} · {q}"),
+                (Some(desc), None) => desc.to_owned(),
+                (None, Some(q)) => q,
+                (None, None) => "Оценка появится после проверок подключения".into(),
+            }
+        };
+        let quality_text = if let Some(relay) = node.dialer_proxy.as_deref() {
+            format!("⇄ {relay} · {quality_text}")
+        } else {
+            quality_text
         };
         c.text(
             x + 68.0,

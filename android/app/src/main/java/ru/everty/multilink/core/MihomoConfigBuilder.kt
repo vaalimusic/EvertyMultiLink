@@ -117,23 +117,36 @@ object MihomoConfigBuilder {
         }
 
         val proxyNames = mutableListOf<String>()
+        HeaderCustomHub.stopAll()
 
         for ((index, node) in nodesToInclude.withIndex()) {
             val safeName = "NODE_$index"
             proxyNames.add(safeName)
 
-            node.outbound?.let {
-                sb.appendLine("  - " + Gson().toJson(it + ("name" to safeName)))
+            val mask = runCatching { HeaderCustomHub.parse(node.finalMask) }.getOrNull()
+            val relayPort = if (mask != null) {
+                runCatching { HeaderCustomHub.startRelay(node.server, node.port, mask) }.getOrNull()
+            } else {
+                null
+            }
+
+            node.outbound?.let { rawOut ->
+                val adjusted = if (relayPort != null) {
+                    rawOut + mapOf("server" to "127.0.0.1", "port" to relayPort, "udp" to false)
+                } else {
+                    rawOut
+                }
+                sb.appendLine("  - " + Gson().toJson(adjusted + ("name" to safeName)))
             }
             if (node.outbound != null) continue
             sb.appendLine("  - name: \"$safeName\"")
             sb.appendLine("    type: vless")
-            sb.appendLine("    server: \"${node.server}\"")
-            sb.appendLine("    port: ${node.port}")
+            sb.appendLine("    server: \"${if (relayPort != null) "127.0.0.1" else node.server}\"")
+            sb.appendLine("    port: ${relayPort ?: node.port}")
             sb.appendLine("    uuid: \"${node.uuid}\"")
             sb.appendLine("    network: \"${if (node.type.isEmpty()) "tcp" else node.type}\"")
-            sb.appendLine("    udp: true")
-            sb.appendLine("    tls: true")
+            sb.appendLine("    udp: ${relayPort == null}")
+            sb.appendLine("    tls: ${node.security != "none"}")
 
             if (node.flow.isNotEmpty()) {
                 sb.appendLine("    flow: \"${node.flow}\"")

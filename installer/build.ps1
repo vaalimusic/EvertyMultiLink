@@ -71,6 +71,23 @@ if (Test-Sha256 $localCore $coreHash) {
 }
 if (-not (Test-Sha256 $stagedCore $coreHash)) { throw 'Mihomo executable SHA-256 mismatch.' }
 
+$wintunZip = Join-Path $downloads 'wintun-0.14.1.zip'
+$stagedWintun = Join-Path $stage 'wintun.dll'
+$wintunDllHash = 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE'
+if (-not (Test-Sha256 $stagedWintun $wintunDllHash)) {
+    Get-VerifiedDownload 'https://www.wintun.net/builds/wintun-0.14.1.zip' `
+        $wintunZip '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51'
+    $wtArchive = [IO.Compression.ZipFile]::OpenRead($wintunZip)
+    try {
+        $dllEntry = $wtArchive.GetEntry('wintun/bin/amd64/wintun.dll')
+        if (-not $dllEntry) { throw 'Wintun archive does not contain wintun/bin/amd64/wintun.dll.' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($dllEntry, $stagedWintun, $true)
+    } finally {
+        $wtArchive.Dispose()
+    }
+}
+if (-not (Test-Sha256 $stagedWintun $wintunDllHash)) { throw 'Wintun DLL SHA-256 mismatch.' }
+
 $sourceZip = Join-Path $stage $sourceArchive
 Get-VerifiedDownload "https://codeload.github.com/MetaCubeX/mihomo/zip/refs/tags/$mihomoVersion" `
     $sourceZip 'BB705AA873FC0E9DB352FDC69B992C93FAD5B310756E0E5F81194A0E0C108E21'

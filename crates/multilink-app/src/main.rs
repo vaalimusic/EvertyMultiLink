@@ -67,6 +67,7 @@ enum Command {
     ApplyRouting(Vec<String>, multilink_core::Policy),
     ApplyRuleState(Settings),
     ApplySettings(Settings),
+    PingNode(usize, String),
     Quit,
 }
 enum Update {
@@ -105,7 +106,7 @@ enum Update {
         Vec<(String, Option<u64>, multilink_core::NodeQuality)>,
     ),
     TunnelReachable(bool),
-    SingleServerPinged(usize, Option<u64>),
+    SingleServerPinged(usize, Result<u64, String>),
     UpdateCheckResult(Result<Option<(String, String)>, String>),
 }
 #[derive(Clone)]
@@ -273,7 +274,9 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                         let system_proxy_active = e.proxy.is_some();
                         connection = Some(e);
                         metrics_failures = 0;
-                        multilink_platform::prevent_sleep(true);
+                        // Do not hold a continuous sleep-prevention assertion while
+                        // connected: allow Windows and macOS to sleep normally when idle.
+                        multilink_platform::prevent_sleep(false);
                         next_tunnel_check = Instant::now();
                         tunnel_state = None;
                         let _ = tx.send(Update::Connected(system_proxy_active));
@@ -320,6 +323,9 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                                     multilink_core::import_subscription(&fetched.body)?;
                                 if fetched.expire.is_some() {
                                     report.expires_at = fetched.expire;
+                                }
+                                if let Some(msg) = fetched.announce {
+                                    report.warnings.push(msg);
                                 }
                                 Ok(report)
                             },
@@ -384,6 +390,13 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                         let _ = tx.send(Update::OperationError(error));
                     }
                 }
+            }
+            Ok(Command::PingNode(index, name)) => {
+                let res = match connection.as_mut() {
+                    Some(c) => c.engine.probe_node_delay(&name),
+                    None => Err("VPN не подключён".into()),
+                };
+                let _ = tx.send(Update::SingleServerPinged(index, res));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -563,6 +576,12 @@ enum Action {
     SelectAntigravityServer(usize),
     AntigravityCheckPage(usize),
     PingServer(usize),
+    OpenServerChain(usize),
+    CloseServerChain(usize),
+    SetServerRelay(usize, Option<usize>),
+    ChainPage(usize),
+    CycleServerRelay(usize),
+    ClearServerRelay(usize),
     ToggleIsolateLocalProxy,
     ShowProxyIsolationDetails,
 }
@@ -594,6 +613,7 @@ enum Modal {
         pin: String,
     },
     ServerDiagnostics(usize),
+    ServerChain(usize),
     AntigravityServersCheck,
     ProxyIsolationDetails,
 }
@@ -715,6 +735,8 @@ struct App {
         std::collections::HashMap<String, Result<multilink_mihomo::AntigravityCheck, String>>,
     antigravity_checking_all: bool,
     antigravity_check_page: usize,
+    chain_page: usize,
+    last_ping_error: Option<String>,
     antigravity_return_modal: Option<Modal>,
     diagnostics_return_modal: Option<Modal>,
 }
@@ -758,6 +780,9 @@ impl App {
                     let mut report = multilink_core::import_subscription(&fetched.body)?;
                     if fetched.expire.is_some() {
                         report.expires_at = fetched.expire;
+                    }
+                    if let Some(msg) = fetched.announce {
+                        report.warnings.push(msg);
                     }
                     Ok(report)
                 });
@@ -1023,7 +1048,7 @@ impl App {
             pressed: None,
             settings,
             page: if first_run {
-                Page::Access
+                Page::Subscriptions
             } else {
                 Page::Dashboard
             },
@@ -1114,6 +1139,8 @@ impl App {
             antigravity_servers_status: std::collections::HashMap::new(),
             antigravity_checking_all: false,
             antigravity_check_page: 0,
+            chain_page: 0,
+            last_ping_error: None,
             antigravity_return_modal: None,
             diagnostics_return_modal: None,
         };
@@ -1548,8 +1575,17 @@ impl App {
                     self.metrics = metrics;
                     for (name, delay, quality) in delays {
                         if let Some(n) = self.settings.nodes.iter_mut().find(|n| n.name == name) {
-                            n.delay = delay;
-                            n.quality = quality;
+                            // Never wipe a valid manual/chain probe with an empty
+                            // Mihomo history right after a config reload.
+                            if delay.is_some()
+                                || n.delay.is_none()
+                                || quality.history.last() == Some(&0)
+                            {
+                                n.delay = delay;
+                            }
+                            if quality.samples >= n.quality.samples {
+                                n.quality = quality;
+                            }
                         }
                     }
                     if Instant::now() >= self.next_quality_save {
@@ -1569,16 +1605,38 @@ impl App {
                     }
                     self.redraw();
                 }
-                Update::SingleServerPinged(index, rtt) => {
-                    if let Some(node) = self.settings.nodes.get_mut(index) {
-                        node.delay = rtt;
-                        let stamp = format!("{:?}", Instant::now());
-                        node.quality.observe(&stamp, rtt);
-                    }
-                    if let Some(rtt) = rtt {
-                        self.notify(format!("Пинг узла: {rtt} ms"));
+                Update::SingleServerPinged(index, res) => {
+                    let rtt = res.as_ref().ok().copied();
+                    if self.connected {
+                        if let Some(node) = self.settings.nodes.get_mut(index) {
+                            node.delay = rtt;
+                            let stamp = format!("{:?}", Instant::now());
+                            node.quality.observe(&stamp, rtt);
+                        }
+                        match res {
+                            Ok(ms) => {
+                                self.last_ping_error = None;
+                                self.notify(format!("Прокси / цепочка: {ms} ms (через Mihomo)"));
+                            }
+                            Err(err) => {
+                                self.last_ping_error = Some(err.clone());
+                                self.notify(format!("Проверка через Mihomo не прошла: {err}"));
+                            }
+                        }
                     } else {
-                        self.notify("Сервер не ответил на TCP-пинг (таймаут)");
+                        // P2: TCP connect MUST NOT be recorded as proof of VLESS/chain availability.
+                        match res {
+                            Ok(ms) => {
+                                self.last_ping_error = None;
+                                self.notify(format!(
+                                    "TCP-порт доступен: {ms} ms (VLESS/цепочка проверяются через Mihomo при подключении)"
+                                ));
+                            }
+                            Err(err) => {
+                                self.last_ping_error = Some(err.clone());
+                                self.notify(format!("TCP-порт недоступен: {err}"));
+                            }
+                        }
                     }
                     self.redraw();
                 }
@@ -2108,6 +2166,13 @@ impl App {
             {
                 self.action(Action::CloseServerDiagnostics);
             }
+            Action::Close
+                if !self.busy && matches!(self.modal, Some(Modal::ServerChain(_))) =>
+            {
+                if let Some(Modal::ServerChain(idx)) = self.modal {
+                    self.modal = Some(Modal::ServerDiagnostics(idx));
+                }
+            }
             Action::Close if !self.busy => {
                 if let Some(session) = self.lan_sync_session.take() {
                     session.stop();
@@ -2386,8 +2451,80 @@ impl App {
                     });
                 }
             }
+            Action::OpenServerChain(index) => {
+                self.chain_page = 0;
+                self.last_ping_error = None;
+                self.modal = Some(Modal::ServerChain(index));
+            }
+            Action::CloseServerChain(index) => {
+                self.modal = Some(Modal::ServerDiagnostics(index));
+            }
+            Action::ChainPage(page) => {
+                self.chain_page = page;
+            }
+            Action::SetServerRelay(index, relay_idx) => {
+                let Some(target_name) = self.settings.nodes.get(index).map(|n| n.name.clone())
+                else {
+                    return;
+                };
+                let relay = relay_idx.and_then(|ri| self.settings.nodes.get(ri).map(|n| n.name.clone()));
+                if let Some(relay_name) = relay.as_deref() {
+                    if let Err(err) = multilink_core::validate_dialer_proxy_chain(
+                        &self.settings.nodes,
+                        &target_name,
+                        relay_name,
+                    ) {
+                        self.notify(err);
+                        return;
+                    }
+                }
+                if let Some(node) = self.settings.nodes.get_mut(index) {
+                    node.dialer_proxy = relay.clone();
+                }
+                self.save();
+                if self.connected {
+                    let _ = self
+                        .tx
+                        .send(Command::ApplySettings(self.settings.clone()));
+                    let _ = self.tx.send(Command::PingNode(index, target_name.clone()));
+                    if let Some(r) = relay {
+                        self.notify(format!(
+                            "Цепочка применена без отключения: {target_name} → {r}"
+                        ));
+                    } else {
+                        self.notify(format!(
+                            "Прямое подключение применено без отключения: {target_name}"
+                        ));
+                    }
+                } else if let Some(r) = relay {
+                    self.notify(format!("Двойной туннель: {target_name} → через {r}"));
+                } else {
+                    self.notify(format!("Двойной туннель отключён для {target_name}"));
+                }
+            }
+            Action::CycleServerRelay(index) => {
+                self.action(Action::OpenServerChain(index));
+            }
+            Action::ClearServerRelay(index) => {
+                self.action(Action::SetServerRelay(index, None));
+            }
             Action::PingServer(index) => {
                 if let Some(node) = self.settings.nodes.get(index).cloned() {
+                    if self.connected && node.enabled {
+                        let name = node.name.clone();
+                        let label = if let Some(relay) = node.dialer_proxy.as_deref() {
+                            format!(
+                                "Проверка цепочки: {} → {}…",
+                                ui::shortened(relay, 14),
+                                ui::shortened(&name, 14)
+                            )
+                        } else {
+                            format!("Проверка узла: {}…", ui::shortened(&name, 25))
+                        };
+                        self.notify(label);
+                        let _ = self.tx.send(Command::PingNode(index, name));
+                        return;
+                    }
                     let updates = self.updates.clone();
                     let name = node.name.clone();
                     self.notify(format!("Пинг узла: {}…", ui::shortened(&name, 25)));
@@ -2410,7 +2547,7 @@ impl App {
                             if let Some(addr) = addrs.next() {
                                 if std::net::TcpStream::connect_timeout(
                                     &addr,
-                                    Duration::from_millis(2500),
+                                    Duration::from_millis(5000),
                                 )
                                 .is_ok()
                                 {
@@ -2424,7 +2561,8 @@ impl App {
                         } else {
                             None
                         };
-                        let _ = updates.send(Update::SingleServerPinged(index, rtt));
+                        let res = rtt.ok_or_else(|| "таймаут TCP-пинга 5 сек".to_owned());
+                        let _ = updates.send(Update::SingleServerPinged(index, res));
                     });
                 }
             }
@@ -2791,6 +2929,7 @@ impl App {
                     Some(Modal::ShareQr { .. })
                     | Some(Modal::LanSync { .. })
                     | Some(Modal::ServerDiagnostics(_))
+                    | Some(Modal::ServerChain(_))
                     | Some(Modal::AntigravityServersCheck)
                     | Some(Modal::MacPatchConsent(_))
                     | Some(Modal::RuleDetails(_))
@@ -3268,15 +3407,26 @@ impl App {
             .filter(|n| n.enabled)
             .map(|node| (multilink_core::node_country(&node.name), node))
             .collect();
-        servers.sort_by(|(a, _), (b, _)| {
+        servers.sort_by(|(a, node_a), (b, node_b)| {
+            let availability = |node: &multilink_core::Node| {
+                if node.delay.is_some() {
+                    0
+                } else if node.quality.samples == 0 {
+                    1
+                } else {
+                    2
+                }
+            };
             let order = |code: Option<&str>| match code {
                 Some("US") => 0,
                 Some(_) => 1,
                 None => 2,
             };
-            order(a.as_deref())
-                .cmp(&order(b.as_deref()))
+            availability(node_a)
+                .cmp(&availability(node_b))
+                .then_with(|| order(a.as_deref()).cmp(&order(b.as_deref())))
                 .then_with(|| a.cmp(b))
+                .then_with(|| node_a.delay.unwrap_or(u64::MAX).cmp(&node_b.delay.unwrap_or(u64::MAX)))
         });
         options.extend(servers.into_iter().map(|(code, n)| {
             (
