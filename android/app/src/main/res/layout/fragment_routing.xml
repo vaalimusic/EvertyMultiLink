@@ -67,6 +67,7 @@
                     android:id="@+id/switchSplitRu"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    app:showText="false"
                     android:checked="true" />
             </LinearLayout>
         </LinearLayout>
@@ -153,6 +154,7 @@
                 android:layout_height="wrap_content"
                 android:text="Резерв выбранного сервера"
                 android:textColor="@color/text_primary"
+                app:showText="false"
                 android:layout_marginBottom="12dp" />
 
             <!-- Search Custom Rules -->
@@ -249,7 +251,8 @@
                 <androidx.appcompat.widget.SwitchCompat
                     android:id="@+id/switchPerAppVpn"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content"
+                    app:showText="false" />
             </LinearLayout>
 
             <LinearLayout
@@ -339,7 +342,8 @@
                 <androidx.appcompat.widget.SwitchCompat
                     android:id="@+id/switchProxyIsolation"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content"
+                    app:showText="false" />
             </LinearLayout>
 
             <LinearLayout
@@ -412,6 +416,7 @@
                 android:id="@+id/switchAutoUpdateSub"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                app:showText="false"
                 android:checked="true" />
         </LinearLayout>
 

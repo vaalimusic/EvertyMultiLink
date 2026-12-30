@@ -11,8 +11,8 @@ android {
         applicationId "ru.everty.multilink"
         minSdk 24
         targetSdk 34
-        versionCode 19
-        versionName "1.2.9"
+        versionCode 20
+        versionName "1.2.10"
 
         testInstrumentationRunner "ru.everty.multilink.NetworkSmokeRunner"
     }
