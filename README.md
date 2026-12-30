@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.8"><img src="https://img.shields.io/badge/Release-v1.2.8-6FE6B4?style=flat-square" alt="Release v1.2.8" /></a>
+  <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.9"><img src="https://img.shields.io/badge/Release-v1.2.9-6FE6B4?style=flat-square" alt="Release v1.2.9" /></a>
   <img src="https://img.shields.io/badge/Language-Rust%20%7C%20Kotlin-DEA584?style=flat-square" alt="Rust &amp; Kotlin" />
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20TV-0078D6?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/UI-EvertyUI%20(Zero%20WebView)%20%7C%20Material-2EA043?style=flat-square" alt="UI" />

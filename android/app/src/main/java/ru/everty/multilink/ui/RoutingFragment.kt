@@ -342,7 +342,7 @@ class RoutingFragment : Fragment() {
             text = "Выбрать установленное приложение"
             isAllCaps = false
         }
-        val enabledSwitch = androidx.appcompat.widget.SwitchCompat(context).apply {
+        val enabledSwitch = CheckBox(context).apply {
             text = "Правило включено"
             isChecked = existing?.isEnabled ?: true
         }
