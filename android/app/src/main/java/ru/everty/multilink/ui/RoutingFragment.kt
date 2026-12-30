@@ -19,6 +19,7 @@ import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ProgressBar
+import android.widget.Spinner
 import android.widget.Toast
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
@@ -77,7 +78,6 @@ class RoutingFragment : Fragment() {
         binding.cardAppUpdate.onFocusChangeListener = cardFocusListener
         binding.cardOpenSourceLink.onFocusChangeListener = cardFocusListener
         binding.cardGithubLink.onFocusChangeListener = cardFocusListener
-        binding.cardTelegramLink.onFocusChangeListener = cardFocusListener
         binding.cardDiagnostics.onFocusChangeListener = cardFocusListener
     }
 
@@ -161,10 +161,6 @@ class RoutingFragment : Fragment() {
 
         binding.cardGithubLink.setOnClickListener {
             openUrl("https://github.com/vaalimusic/EvertyMultiLink")
-        }
-
-        binding.cardTelegramLink.setOnClickListener {
-            openUrl("https://t.me/evertymultilink")
         }
 
         setupAppUpdates()
@@ -255,13 +251,12 @@ class RoutingFragment : Fragment() {
 
         rulesAdapter = CustomRulesAdapter(
             allRules = settings.getCustomRules(),
-            onRuleClick = { rule ->
-                showToggleRuleDialog(rule)
-            },
+            onRuleClick = { rule -> showRuleEditor(existing = rule) },
             onDeleteClick = { rule ->
                 settings.deleteCustomRule(rule.id)
                 refreshRulesList()
-            }
+            },
+            nodeName = { id -> settings.getNodes().firstOrNull { it.id == id }?.name }
         )
 
         binding.rvCustomRules.layoutManager = LinearLayoutManager(requireContext())
@@ -283,53 +278,172 @@ class RoutingFragment : Fragment() {
 
         binding.btnAddRule.setOnClickListener {
             val text = binding.etNewRulePattern.text.toString().trim()
-            if (text.isEmpty()) {
-                binding.etNewRulePattern.error = "Введите домен или IP"
-                return@setOnClickListener
-            }
-
             val isDirect = binding.spinnerRuleAction.selectedItemPosition == 0
-            val action = if (isDirect) "DIRECT" else "PROXY"
-            val type = when {
-                text.contains("/") -> "IP-CIDR"
-                text.startsWith(".") -> "DOMAIN-SUFFIX"
-                text.contains(".") -> "DOMAIN-KEYWORD"
-                else -> "DOMAIN-KEYWORD"
-            }
-
-            settings.addCustomRule(text, type, action)
-            binding.etNewRulePattern.text.clear()
-            refreshRulesList()
-            Toast.makeText(requireContext(), "Правило для $text добавлено", Toast.LENGTH_SHORT).show()
+            showRuleEditor(initialPattern = text, initialAction = if (isDirect) "DIRECT" else "PROXY")
+        }
+        binding.btnYoutubeTemplate.setOnClickListener {
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle("Шаблон YouTube")
+                .setMessage("Объединить страницы, видео, изображения и API YouTube в маршрут через VPN? Существующие правила этих доменов будут обновлены.")
+                .setPositiveButton("Добавить") { _, _ ->
+                    settings.saveCustomRules(ru.everty.multilink.core.YoutubeRoutes.addTemplate(
+                        settings.getCustomRules(), "PROXY", settings.youtubeDomains))
+                    refreshRulesList()
+                    Toast.makeText(requireContext(), "Шаблон добавлен. Переподключите VPN для применения.", Toast.LENGTH_LONG).show()
+                }
+                .setNegativeButton("Отмена", null).show()
+        }
+        binding.switchRouteFailover.isChecked = settings.isRouteFailoverEnabled
+        binding.switchRouteFailover.setOnCheckedChangeListener { _, enabled ->
+            settings.isRouteFailoverEnabled = enabled
+            Toast.makeText(requireContext(), "Переподключите VPN для применения.", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun showToggleRuleDialog(rule: CustomRule) {
-        val willEnable = !rule.isEnabled
-        val title = if (willEnable) "Включить правило?" else "Отключить правило?"
-        val message = if (willEnable) {
-            "Активировать правило для «${rule.pattern}»?\n\nТрафик к этому ресурсу будет направляться через ${rule.action}."
-        } else {
-            "Временно отключить правило для «${rule.pattern}»?\n\nПравило перестанет влиять на маршрутизацию до повторного включения."
+    private fun showRuleEditor(
+        existing: CustomRule? = null,
+        initialPattern: String = "",
+        initialAction: String = "DIRECT"
+    ) {
+        val context = requireContext()
+        val root = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(24, 8, 24, 0)
         }
-        val positiveText = if (willEnable) "Включить" else "Отключить"
+        val pattern = EditText(context).apply {
+            hint = "Домен, IP или package name"
+            setSingleLine(true)
+            setText(existing?.pattern ?: initialPattern)
+        }
+        val typeLabels = listOf("Домен: поддомены тоже", "Точное доменное имя", "Ключевое слово домена", "IP-сеть CIDR", "Приложение Android")
+        val types = listOf("DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "IP-CIDR", "PROCESS-NAME")
+        val typeSpinner = Spinner(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, typeLabels)
+            setSelection(types.indexOf(existing?.type).takeIf { it >= 0 } ?: 0)
+        }
+        val actionSpinner = Spinner(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf(
+                "DIRECT · напрямую", "PROXY · через VPN", "REJECT · заблокировать"
+            ))
+            setSelection(when (existing?.action ?: initialAction) {
+                "PROXY" -> 1
+                "REJECT" -> 2
+                else -> 0
+            })
+        }
+        val enabledNodes = settings.getNodes().filter { it.isEnabled }
+        val nodeLabels = listOf("Общий маршрут") + enabledNodes.map { it.name }
+        val nodeSpinner = Spinner(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, nodeLabels)
+            val selectedIndex = enabledNodes.indexOfFirst { it.id == existing?.targetNodeId }
+            setSelection(if (selectedIndex < 0) 0 else selectedIndex + 1)
+        }
+        val appPicker = MaterialButton(context).apply {
+            text = "Выбрать установленное приложение"
+            isAllCaps = false
+        }
+        val enabledSwitch = androidx.appcompat.widget.SwitchCompat(context).apply {
+            text = "Правило включено"
+            isChecked = existing?.isEnabled ?: true
+        }
+        root.addView(pattern)
+        root.addView(typeSpinner)
+        root.addView(actionSpinner)
+        root.addView(nodeSpinner)
+        root.addView(appPicker)
+        root.addView(enabledSwitch)
+        fun updateControls() {
+            val isProxy = actionSpinner.selectedItemPosition == 1
+            nodeSpinner.isEnabled = isProxy
+            appPicker.visibility = if (typeSpinner.selectedItemPosition == types.lastIndex) View.VISIBLE else View.GONE
+            pattern.hint = if (typeSpinner.selectedItemPosition == types.lastIndex) "Пакет Android" else "Домен или IP"
+        }
+        actionSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = updateControls()
+        }
+        typeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = updateControls()
+        }
+        appPicker.setOnClickListener { chooseInstalledApp(pattern) }
+        updateControls()
 
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(positiveText) { _, _ ->
-                settings.toggleCustomRule(rule.id)
-                refreshRulesList()
-                Toast.makeText(
-                    requireContext(),
-                    if (willEnable) "Правило включено: ${rule.pattern}" else "Правило отключено: ${rule.pattern}",
-                    Toast.LENGTH_SHORT
-                ).show()
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(if (existing == null) "Новое правило" else "Изменить правило")
+            .setView(root)
+            .setPositiveButton("Сохранить", null)
+            .setNeutralButton(if (existing == null) "Закрыть" else "Удалить") { _, _ ->
+                if (existing != null) {
+                    settings.deleteCustomRule(existing.id)
+                    refreshRulesList()
+                }
             }
-            .setNeutralButton("Удалить") { _, _ ->
-                settings.deleteCustomRule(rule.id)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = pattern.text.toString().trim()
+                if (value.isEmpty()) {
+                    pattern.error = "Укажите домен, IP или приложение"
+                    return@setOnClickListener
+                }
+                val selectedType = types[typeSpinner.selectedItemPosition]
+                val selectedAction = when (actionSpinner.selectedItemPosition) {
+                    1 -> "PROXY"
+                    2 -> "REJECT"
+                    else -> "DIRECT"
+                }
+                val selectedNode = if (selectedAction == "PROXY" && nodeSpinner.selectedItemPosition > 0) {
+                    enabledNodes.getOrNull(nodeSpinner.selectedItemPosition - 1)?.id
+                } else null
+                val updated = existing?.copy(
+                    pattern = value,
+                    type = selectedType,
+                    action = selectedAction,
+                    targetNodeId = selectedNode,
+                    isEnabled = enabledSwitch.isChecked
+                ) ?: CustomRule(
+                    pattern = value,
+                    type = selectedType,
+                    action = selectedAction,
+                    targetNodeId = selectedNode,
+                    isEnabled = enabledSwitch.isChecked
+                )
+                val current = settings.getCustomRules().toMutableList()
+                if (existing != null) current.removeAll { it.id == existing.id }
+                current.add(0, updated)
+                settings.saveCustomRules(current)
                 refreshRulesList()
-                Toast.makeText(requireContext(), "Правило удалено", Toast.LENGTH_SHORT).show()
+                binding.etNewRulePattern.text.clear()
+                val restartMessage = "Правило сохранено. Переподключите VPN для применения."
+                Toast.makeText(context, restartMessage, Toast.LENGTH_LONG).show()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun chooseInstalledApp(target: EditText) {
+        val pm = requireContext().packageManager
+        val apps = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }.filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+            .map { info ->
+                val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
+                label to info.packageName
+            }.sortedBy { it.first.lowercase(Locale.ROOT) }
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Выберите приложение")
+            .setItems(apps.map { "${it.first} · ${it.second}" }.toTypedArray()) { _, which ->
+                target.setText(apps[which].second)
             }
             .setNegativeButton("Отмена", null)
             .show()
@@ -608,7 +722,7 @@ class RoutingFragment : Fragment() {
 
             // 5. Service Endpoint Tests
             sb.appendLine("5. ПРОВЕРКА ДОСТУПНОСТИ СЕРВИСОВ:")
-            fun testEndpoint(label: String, urlStr: String) {
+            fun testEndpoint(label: String, urlStr: String, expectedCode: Int? = null) {
                 val start = System.currentTimeMillis()
                 val res = runCatching {
                     val url = URL(urlStr)
@@ -623,7 +737,7 @@ class RoutingFragment : Fragment() {
                 val elapsed = System.currentTimeMillis() - start
                 if (res.isSuccess) {
                     val code = res.getOrNull() ?: 0
-                    if (code in 200..399) {
+                    if (if (expectedCode != null) code == expectedCode else code in 200..399) {
                         sb.appendLine("   • $label: ✅ OK (${code}, ${elapsed} мс)")
                     } else {
                         sb.appendLine("   • $label: ⚠️ Код $code (${elapsed} мс)")
@@ -637,7 +751,8 @@ class RoutingFragment : Fragment() {
             testEndpoint("Госуслуги (gosuslugi.ru)", "https://www.gosuslugi.ru")
             testEndpoint("Google (generate_204)", "https://www.google.com/generate_204")
             testEndpoint("Telegram (telegram.org)", "https://telegram.org")
-            testEndpoint("YouTube (youtube.com)", "https://www.youtube.com")
+            testEndpoint("YouTube · проверка сервиса", ru.everty.multilink.core.YoutubeRoutes.HEALTH_URL, 204)
+            testEndpoint("YouTube · страница (без проверки видео)", "https://www.youtube.com", 200)
 
             sb.appendLine("\n═════════════════════════════════")
             sb.appendLine("  Диагностика завершена")

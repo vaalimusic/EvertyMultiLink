@@ -47,8 +47,6 @@
     <string name="opensource_desc">desk.everty.ru/opensource • Экосистема открытых проектов</string>
     <string name="github_title">GitHub • Следите за обновлениями</string>
     <string name="github_desc">github.com/vaalimusic/EvertyMultiLink</string>
-    <string name="telegram_title">Сообщество в Telegram</string>
-    <string name="telegram_desc">t.me/evertymultilink • Официальная группа</string>
 
     <!-- Updates -->
     <string name="update_title">Обновление приложения</string>

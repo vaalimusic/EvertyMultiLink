@@ -383,8 +383,7 @@ class MainActivity : AppCompatActivity() {
 
     fun showShareQrDialog(customNode: VpnNode? = null) {
         if (customNode != null) {
-            val content = customNode.rawUri?.takeIf { it.isNotEmpty() }
-                ?: "vless://${customNode.uuid}@${customNode.server}:${customNode.port}?security=${customNode.security}&sni=${customNode.sni}#${customNode.name}"
+            val content = customNode.toShareUri()
             displayQrCode(
                 title = "Поделиться сервером",
                 subtitle = customNode.name,
@@ -402,8 +401,7 @@ class MainActivity : AppCompatActivity() {
             showSingleSubscriptionQr(subs.first())
         } else if (nodes.size == 1) {
             val node = nodes.first()
-            val content = node.rawUri?.takeIf { it.isNotEmpty() }
-                ?: "vless://${node.uuid}@${node.server}:${node.port}?security=${node.security}&sni=${node.sni}#${node.name}"
+            val content = node.toShareUri()
             displayQrCode(
                 title = "Поделиться сервером",
                 subtitle = node.name,
@@ -467,8 +465,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Выберите сервер для QR-кода")
             .setItems(names) { _, which ->
                 val node = nodes[which]
-                val content = node.rawUri?.takeIf { it.isNotEmpty() }
-                    ?: "vless://${node.uuid}@${node.server}:${node.port}?security=${node.security}&sni=${node.sni}#${node.name}"
+                val content = node.toShareUri()
                 displayQrCode(
                     title = "Поделиться сервером",
                     subtitle = node.name,
@@ -687,7 +684,7 @@ class MainActivity : AppCompatActivity() {
             val allNodes = settings.getNodes()
             val activeNode = settings.getSelectedNode()
             val currentSub = subs.find { it.url == settings.lastSubscriptionUrl } ?: subs.firstOrNull()
-            val sharePayload = currentSub?.url ?: activeNode?.rawUri ?: settings.lastSubscriptionUrl ?: ""
+            val sharePayload = currentSub?.url ?: activeNode?.toShareUri() ?: settings.lastSubscriptionUrl ?: ""
 
             if (sharePayload.isEmpty()) {
                 Toast.makeText(this, "Нет активной подписки для передачи на устройство", Toast.LENGTH_LONG).show()
@@ -745,13 +742,40 @@ class MainActivity : AppCompatActivity() {
             if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
                 fetchSubscription(trimmed, isManual = true)
             } else {
-                val nodes = ConfigParser.parse(trimmed)
-                if (nodes.isNotEmpty()) {
-                    settings.addOrUpdateNodes(nodes)
-                    notifyNodesChanged()
-                    Toast.makeText(this, "Добавлено ${nodes.size} узлов", Toast.LENGTH_SHORT).show()
+                val routingImport = ru.everty.multilink.core.RuleValidator.importAdaptiveRoutingJson(trimmed)
+                if (routingImport != null) {
+                    val existing = settings.getCustomRules().toMutableList()
+                    var added = 0
+                    for (rule in routingImport.imported) {
+                        if (existing.none { it.type == rule.type && it.pattern.equals(rule.pattern, true) }) {
+                            existing.add(0, rule)
+                            added++
+                        }
+                    }
+                    settings.saveCustomRules(existing)
+                    val msg = buildString {
+                        append("Импортировано правил маршрутизации: $added")
+                        if (routingImport.skipped.isNotEmpty()) {
+                            append("\n\nПропущено несовместимых/битых правил: ${routingImport.skipped.size}\n")
+                            routingImport.skipped.take(4).forEach { (raw, reason) ->
+                                append("• $raw — $reason\n")
+                            }
+                        }
+                    }
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Импорт маршрутов")
+                        .setMessage(msg.trim())
+                        .setPositiveButton("Понятно", null)
+                        .show()
                 } else {
-                    Toast.makeText(this, "Не удалось распознать конфигурацию", Toast.LENGTH_LONG).show()
+                    val nodes = ConfigParser.parse(trimmed)
+                    if (nodes.isNotEmpty()) {
+                        settings.addOrUpdateNodes(nodes)
+                        notifyNodesChanged()
+                        Toast.makeText(this, "Добавлено ${nodes.size} узлов", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Не удалось распознать конфигурацию", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }

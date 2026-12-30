@@ -13,7 +13,8 @@ import ru.everty.multilink.model.CustomRule
 class CustomRulesAdapter(
     private var allRules: List<CustomRule>,
     private val onRuleClick: (CustomRule) -> Unit,
-    private val onDeleteClick: (CustomRule) -> Unit
+    private val onDeleteClick: (CustomRule) -> Unit,
+    private val nodeName: (String) -> String? = { null }
 ) : RecyclerView.Adapter<CustomRulesAdapter.RuleViewHolder>() {
 
     private var filteredRules: List<CustomRule> = allRules
@@ -83,7 +84,8 @@ class CustomRulesAdapter(
 
         fun bind(rule: CustomRule) {
             tvPattern.text = rule.pattern
-            tvType.text = rule.type
+            val selectedNode = rule.targetNodeId?.let(nodeName)
+            tvType.text = if (selectedNode != null) "${rule.type} · $selectedNode" else rule.type
             tvActionBadge.text = rule.action
 
             if (rule.isEnabled) {

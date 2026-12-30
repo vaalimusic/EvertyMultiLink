@@ -6,6 +6,7 @@ pub use server_diagnostics::*;
 mod access;
 pub use access::*;
 mod header_custom;
+mod route_health;
 mod lan_discovery;
 pub use lan_discovery::expand_lan_link;
 pub mod zero_shadow;
@@ -95,6 +96,7 @@ fn config_with_masks(
 ) -> Result<String, String> {
     let mut effective = settings.clone();
     multilink_core::exclude_expired_access(&mut effective);
+    multilink_core::migrate_youtube_routes(&mut effective);
     let settings = &effective;
     let nodes: Vec<_> = settings.nodes.iter().filter(|n| n.enabled).collect();
     if nodes.is_empty() {
@@ -343,6 +345,13 @@ fn config_with_masks(
             *rule = format!("{},{resolved}", multilink_core::rule_key(rule));
         }
     }
+    route_health::add_service_groups(
+        &mut rules,
+        &mut groups,
+        &proxy_names,
+        &default_nodes.iter().map(|n| proxy_names[&n.name].clone()).collect::<Vec<_>>(),
+        settings.route_failover,
+    );
     if settings.policy == Policy::Smart {
         let mut count = 0;
         for rule in &mut rules {
@@ -367,7 +376,7 @@ fn config_with_masks(
                     "timeout": 4500,
                     "tolerance": settings.smart_tolerance.max(10),
                     "max-failed-times": 1,
-                    "expected-status": "200-499",
+                    "expected-status": "200-399",
                     "lazy": false
                 }));
                 *rule = format!("DOMAIN-SUFFIX,{domain},{name}");
@@ -580,6 +589,8 @@ pub struct Engine {
     settings: Settings,
     header_custom: header_custom::HeaderCustomHub,
     _lan_discovery: Option<lan_discovery::DiscoveryHost>,
+    route_states: std::collections::BTreeMap<String, (String, bool)>,
+    next_route_probe: Instant,
 }
 #[derive(Default)]
 pub struct RoutingChange {
@@ -775,6 +786,8 @@ impl Engine {
             settings: settings.clone(),
             header_custom,
             _lan_discovery: None,
+            route_states: Default::default(),
+            next_route_probe: Instant::now(),
         };
         let until = Instant::now() + Duration::from_secs(12);
         while Instant::now() < until {
@@ -1114,17 +1127,17 @@ impl Engine {
             return false;
         };
         [
-            "https://www.gstatic.com/generate_204",
-            "https://www.apple.com/library/test/success.html",
+            ("https://www.gstatic.com/generate_204", "204"),
+            ("https://www.apple.com/library/test/success.html", "200"),
         ]
         .iter()
-        .any(|url| {
+        .any(|(url, expected)| {
             client
                 .get(format!(
                     "http://127.0.0.1:{CONTROLLER}/proxies/MULTILINK/delay"
                 ))
                 .bearer_auth(&self.secret)
-                .query(&[("url", *url), ("timeout", "5000"), ("expected", "200-399")])
+                .query(&[("url", *url), ("timeout", "5000"), ("expected", *expected)])
                 .send()
                 .and_then(|r| r.error_for_status())
                 .and_then(|r| r.json::<Value>())
@@ -1132,21 +1145,9 @@ impl Engine {
         })
     }
     pub fn tunnel_reachable(&self) -> bool {
-        let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{PORT}")) else {
-            return false;
-        };
-        let Ok(client) = Client::builder()
-            .no_proxy()
-            .proxy(proxy)
-            .timeout(Duration::from_secs(4))
-            .build()
-        else {
-            return false;
-        };
-        client
-            .get("https://www.gstatic.com/generate_204")
-            .send()
-            .is_ok_and(|response| response.status().is_success())
+        // Test the VPN group explicitly. MATCH,DIRECT in rules-only mode must
+        // not turn a direct Internet response into a healthy VPN indication.
+        self.verify_proxy_exit()
     }
     pub fn delays(
         &mut self,
@@ -1746,7 +1747,12 @@ mod tests {
         s.nodes[0].enabled = true;
         let restored: serde_yaml::Value =
             serde_yaml::from_str(&config(&s, "test").unwrap()).unwrap();
-        assert_eq!(restored["rules"][0], "DOMAIN-SUFFIX,example.com,DE-01");
+        let target = restored["rules"][0].as_str().unwrap().split(',').nth(2).unwrap();
+        let restored_group = restored["proxy-groups"].as_sequence().unwrap().iter()
+            .find(|group| group["name"].as_str() == Some(target)).unwrap();
+        assert_eq!(restored_group["type"], "fallback");
+        assert_eq!(restored_group["proxies"][0], "DE-01");
+        assert_eq!(restored_group["proxies"][1], "US-01");
         s.nodes[0].name = "🇨🇿 Prague".into();
         s.rules = vec!["DOMAIN-SUFFIX,example.com,COUNTRY-CZ".into()];
         let c: serde_yaml::Value = serde_yaml::from_str(&config(&s, "test").unwrap()).unwrap();
@@ -2121,6 +2127,7 @@ mod tests {
 #[test]
 fn server_and_country_with_same_name_are_distinct_routes() {
     let mut settings = Settings::default();
+    settings.route_failover = false;
     settings.nodes = multilink_core::parse_subscription(
         "vless://00000000-0000-4000-8000-000000000001@one.invalid:443#COUNTRY-US\n\
              vless://00000000-0000-4000-8000-000000000002@two.invalid:443#US%2C%20New%20York",

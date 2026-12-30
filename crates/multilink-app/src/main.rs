@@ -67,10 +67,12 @@ enum Command {
     ApplyRouting(Vec<String>, multilink_core::Policy),
     ApplyRuleState(Settings),
     ApplySettings(Settings),
+    ApplyRuleFailover(Settings),
     PingNode(usize, String),
     Quit,
 }
 enum Update {
+    RuleFailoverApplied(bool),
     RuleStateApplied(
         std::collections::BTreeSet<String>,
         multilink_mihomo::RoutingChange,
@@ -180,6 +182,7 @@ impl Connection {
 fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
     let mut connection: Option<Connection> = None;
     let mut next_tunnel_check = Instant::now();
+    let mut next_service_check = Instant::now();
     let mut next_access_check = Instant::now();
     let mut tunnel_state: Option<bool> = None;
     let mut metrics_failures: u32 = 0;
@@ -278,6 +281,7 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                         // connected: allow Windows and macOS to sleep normally when idle.
                         multilink_platform::prevent_sleep(false);
                         next_tunnel_check = Instant::now();
+                        next_service_check = Instant::now();
                         tunnel_state = None;
                         let _ = tx.send(Update::Connected(system_proxy_active));
                         let missing = multilink_core::unavailable_route_targets(&settings);
@@ -391,6 +395,16 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
                     }
                 }
             }
+            Ok(Command::ApplyRuleFailover(settings)) => {
+                let result = connection.as_mut()
+                    .ok_or_else(|| "Подключение уже остановлено".to_owned())
+                    .and_then(|c| c.engine.apply_settings(&settings));
+                let update = match result {
+                    Ok(()) => Update::RuleFailoverApplied(settings.route_failover),
+                    Err(error) => Update::OperationError(error),
+                };
+                let _ = tx.send(update);
+            }
             Ok(Command::PingNode(index, name)) => {
                 let res = match connection.as_mut() {
                     Some(c) => c.engine.probe_node_delay(&name),
@@ -429,6 +443,13 @@ fn worker(rx: mpsc::Receiver<Command>, tx: UiUpdates) {
             }
         }
         if let Some(c) = connection.as_mut() {
+            if Instant::now() >= next_service_check {
+                next_service_check = Instant::now() + Duration::from_secs(3);
+                for message in c.engine.route_health_updates().unwrap_or_default() {
+                    let time = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+                    let _ = tx.send(Update::Notice(format!("[{} UTC] {message}", time.format("%H:%M:%S"))));
+                }
+            }
             if Instant::now() >= next_tunnel_check {
                 next_tunnel_check = Instant::now() + Duration::from_secs(8);
                 let reachable = c.engine.tunnel_reachable();
@@ -524,6 +545,7 @@ enum Action {
     AddRule,
     AddProcessRule,
     AddAntigravity,
+    AddYoutube,
     RuleField(bool),
     AddRuDomains,
     ClearServers,
@@ -538,7 +560,6 @@ enum Action {
     OpenAboutSite,
     OpenGitHub,
     OpenDonate,
-    OpenTelegram,
     CopyQrContent,
     ShareNode(usize),
     ShareSubscription(u64),
@@ -549,6 +570,7 @@ enum Action {
     DeleteSubscription(u64),
     ToggleAutoconnect,
     ToggleRulesOnly,
+    ToggleRuleFailover,
     ToggleLanGateway,
     ShareLanGateway,
     CopyLanGatewayKey,
@@ -584,11 +606,14 @@ enum Action {
     ClearServerRelay(usize),
     ToggleIsolateLocalProxy,
     ShowProxyIsolationDetails,
+    DisableBrokenRulesAndConnect,
+    OpenRoutingFromModal,
 }
 #[derive(Clone, PartialEq, Debug)]
 enum Modal {
     MacPatchConsent(bool),
     RuleDetails(usize),
+    BrokenRules(Vec<multilink_core::BrokenRule>),
     Language,
     AccessCode,
     Import,
@@ -690,6 +715,7 @@ struct App {
     other_rule_values: String,
     antigravity_template: bool,
     imported_routing: Option<multilink_core::RoutingConfig>,
+    imported_routing_skipped: Vec<multilink_core::BrokenRule>,
     selecting_target: bool,
     lan_sync_session: Option<lan_sync::LanSyncSession>,
     lan_sync_rx: Option<mpsc::Receiver<lan_sync::IncomingConfig>>,
@@ -998,6 +1024,7 @@ impl App {
                 match multilink_core::normalize_direct_rules(&s.rules) {
                     Ok(rules) => {
                         s.rules = rules;
+                        multilink_core::migrate_youtube_routes(&mut s);
                         multilink_core::initialize_ru_routes(&mut s);
                         multilink_core::retain_rule_groups(&mut s.rule_groups, &s.rules);
                         let notice = if s.nodes.is_empty() {
@@ -1091,6 +1118,7 @@ impl App {
             other_rule_values: String::new(),
             antigravity_template: false,
             imported_routing: None,
+            imported_routing_skipped: Vec::new(),
             selecting_target: false,
             lan_sync_session: None,
             lan_sync_rx: None,
@@ -1414,6 +1442,12 @@ impl App {
                     self.started = None;
                     self.notify(error);
                 }
+                Update::RuleFailoverApplied(enabled) => {
+                    self.busy = false;
+                    self.settings.route_failover = enabled;
+                    self.save();
+                    self.notify(if enabled { "Резерв правил включён" } else { "Строгая привязка сервера включена" });
+                }
                 Update::SaveError => self.notify("Не удалось сохранить настройки"),
                 Update::Notice(message) => self.notify(message),
                 Update::OperationError(message) => {
@@ -1694,6 +1728,7 @@ impl App {
                 | Action::AddRuDomains
                 | Action::AddProcessRule
                 | Action::AddAntigravity
+                | Action::AddYoutube
                 | Action::ImportRoutes
                 | Action::ReplaceRoutes
                 | Action::ExportSettings
@@ -1703,6 +1738,7 @@ impl App {
                 | Action::ToggleAutostart
                 | Action::ToggleAutoconnect
                 | Action::ToggleRulesOnly
+                | Action::ToggleRuleFailover
                 | Action::ToggleIsolateLocalProxy
                 | Action::ToggleLanGateway
                 | Action::ShareLanGateway
@@ -1830,12 +1866,10 @@ impl App {
             }
             Action::OpenAboutSite
             | Action::OpenGitHub
-            | Action::OpenDonate
-            | Action::OpenTelegram => {
+            | Action::OpenDonate => {
                 let url = match action {
                     Action::OpenGitHub => "https://github.com/vaalimusic/EvertyMultiLink",
                     Action::OpenDonate => "https://pay.cloudtips.ru/p/8f8f4a60",
-                    Action::OpenTelegram => "https://t.me/evertymultilink",
                     _ => "https://desk.everty.ru/opensource",
                 };
                 if multilink_platform::open_project_site(url).is_err() {
@@ -2055,16 +2089,23 @@ impl App {
                                 file.take(2 * 1024 * 1024 + 1)
                                     .read_to_string(&mut text)
                                     .map_err(|e| e.to_string())?;
-                                multilink_core::RoutingConfig::decode(&text)
+                                multilink_core::RoutingConfig::decode_adaptive(&text)
                             });
                         match result {
-                            Ok(config) => {
-                                self.imported_routing = Some(config);
+                            Ok(imported) => {
+                                let skipped_count = imported.skipped.len();
+                                self.imported_routing = Some(imported.config);
+                                self.imported_routing_skipped = imported.skipped;
                                 self.modal = Some(Modal::RouteImport);
                                 self.edit.set_text("Импорт маршрутов");
                                 self.editing_rule = None;
                                 self.pending_notes = None;
                                 self.selecting_target = false;
+                                if skipped_count > 0 {
+                                    self.notify(format!(
+                                        "Несовместимых или битых правил отфильтровано: {skipped_count}"
+                                    ));
+                                }
                             }
                             Err(e) => self.notify(format!("Импорт отменён: {e}")),
                         }
@@ -2119,18 +2160,33 @@ impl App {
                             });
                         match result {
                             Ok(mut loaded) => {
-                                if let Ok(rules) =
-                                    multilink_core::normalize_direct_rules(&loaded.rules)
-                                {
-                                    loaded.rules = rules;
+                                let audit = multilink_core::diagnose_rules(
+                                    &loaded.rules,
+                                    &loaded.disabled_rules,
+                                );
+                                let mut normalized = audit.valid_rules;
+                                let mut auto_disabled = 0usize;
+                                for broken in &audit.broken_all {
+                                    if !loaded.disabled_rules.contains(&broken.key) {
+                                        loaded.disabled_rules.insert(broken.key.clone());
+                                        auto_disabled += 1;
+                                    }
+                                    normalized.push(broken.rule.clone());
                                 }
+                                loaded.rules = normalized;
                                 self.settings = loaded;
                                 self.save();
                                 if self.connected {
                                     let _ =
                                         self.tx.send(Command::ApplySettings(self.settings.clone()));
                                 }
-                                self.notify("Все настройки успешно импортированы");
+                                if auto_disabled > 0 {
+                                    self.notify(format!(
+                                        "Настройки импортированы · отключено несовместимых/битых правил: {auto_disabled}"
+                                    ));
+                                } else {
+                                    self.notify("Все настройки успешно импортированы");
+                                }
                             }
                             Err(e) => self.notify(format!("Ошибка импорта: {e}")),
                         }
@@ -2191,6 +2247,7 @@ impl App {
                 self.pending_notes = None;
                 self.pending_groups = None;
                 self.imported_routing = None;
+                self.imported_routing_skipped.clear();
             }
             Action::Close => {}
             Action::Import
@@ -2198,6 +2255,7 @@ impl App {
             | Action::AddRuDomains
             | Action::AddProcessRule
             | Action::AddAntigravity
+            | Action::AddYoutube
                 if !self.busy && (!matches!(action, Action::Import) || !self.connected) =>
             {
                 self.editing_rule = None;
@@ -2218,6 +2276,27 @@ impl App {
                 }
                 self.edit_scroll = 0.0;
                 self.rule_target = 0;
+                if action == Action::AddYoutube {
+                    if let Some(index) = self.settings.rules.iter().position(|rule| {
+                        multilink_core::rule_key(rule) == "DOMAIN-SUFFIX,youtube.com"
+                    }) {
+                        self.action(Action::EditRule(index));
+                        let members = self.rule_members(index);
+                        let missing: Vec<_> = multilink_core::YOUTUBE_DOMAINS.iter()
+                            .filter(|domain| !members.contains(&format!("DOMAIN-SUFFIX,{domain}")))
+                            .copied().collect();
+                        let mut addresses = self.edit.text().to_owned();
+                        if !missing.is_empty() {
+                            addresses.push_str(", ");
+                            addresses.push_str(&missing.join(", "));
+                        }
+                        self.edit.set_text(&addresses);
+                    } else {
+                        self.edit.set_text(&multilink_core::YOUTUBE_DOMAINS.join(", "));
+                        self.rule_target = 1;
+                    }
+                    self.note_draft = "YouTube · страницы, видео, изображения и API".into();
+                }
                 if action == Action::AddAntigravity {
                     self.edit.set_text(if cfg!(unix) {
                         "Antigravity"
@@ -2933,12 +3012,42 @@ impl App {
                     | Some(Modal::AntigravityServersCheck)
                     | Some(Modal::MacPatchConsent(_))
                     | Some(Modal::RuleDetails(_))
+                    | Some(Modal::BrokenRules(_))
                     | Some(Modal::ProxyIsolationDetails)
                     | None => {}
                 }
             }
             Action::Submit => {}
+            Action::DisableBrokenRulesAndConnect if !self.busy => {
+                if let Some(Modal::BrokenRules(broken)) = self.modal.take() {
+                    let count = broken.len();
+                    for item in broken {
+                        self.settings.disabled_rules.insert(item.key);
+                    }
+                    self.save();
+                    self.notify(format!(
+                        "Отключено проблемных правил: {count} · запуск подключения…"
+                    ));
+                    self.action(Action::Connect);
+                }
+            }
+            Action::DisableBrokenRulesAndConnect => {}
+            Action::OpenRoutingFromModal => {
+                self.modal = None;
+                self.page = Page::Routing;
+                self.show_antigravity_patches = false;
+            }
             Action::Connect if !self.busy => {
+                if !self.connected {
+                    let audit = multilink_core::diagnose_rules(
+                        &self.settings.rules,
+                        &self.settings.disabled_rules,
+                    );
+                    if !audit.broken_active.is_empty() {
+                        self.modal = Some(Modal::BrokenRules(audit.broken_active));
+                        return;
+                    }
+                }
                 if !self.connected && self.settings.tun && cfg!(windows) {
                     match multilink_platform::is_elevated() {
                         Ok(false) => {
@@ -3062,6 +3171,26 @@ impl App {
                     "Автоподключение при старте включено"
                 } else {
                     "Автоподключение при старте выключено"
+                });
+            }
+            Action::ToggleRuleFailover if !self.busy => {
+                if self.connected {
+                    let mut candidate = self.settings.clone();
+                    candidate.route_failover = !candidate.route_failover;
+                    if self.tx.send(Command::ApplyRuleFailover(candidate)).is_ok() {
+                        self.busy = true;
+                        self.notify("Применение резерва правил…");
+                    } else {
+                        self.notify("Не удалось передать настройки ядру");
+                    }
+                    return;
+                }
+                self.settings.route_failover = !self.settings.route_failover;
+                self.save();
+                self.notify(if self.settings.route_failover {
+                    "Резерв правил включён · основной сервер предпочитается, запасные — из VPN-пула"
+                } else {
+                    "Резерв правил выключен · правила строго привязаны к выбранному серверу"
                 });
             }
             Action::ToggleRulesOnly => {
@@ -5726,5 +5855,51 @@ mod routing_workflow_tests {
         assert!(targets.iter().any(|(id, _)| id == "MODE-SMART"));
         assert!(targets.iter().any(|(id, _)| id == "MODE-STABLE"));
         assert!(targets.iter().any(|(id, _)| id == "MODE-BALANCE"));
+    }
+
+    #[test]
+    fn youtube_template_can_be_created_and_edited_as_one_rule_group() {
+        let mut app = App::new(None);
+        let (commands, _received) = mpsc::channel();
+        app.tx = commands;
+        app.settings = Settings::default();
+        app.connected = false;
+        app.action(Action::AddYoutube);
+        assert_eq!(app.modal, Some(Modal::Rule));
+        app.action(Action::Submit);
+        assert_eq!(app.settings.rules.len(), multilink_core::YOUTUBE_DOMAINS.len());
+        assert_eq!(app.settings.rule_groups.len(), 1);
+        let root = app.settings.rules.iter().position(|rule| multilink_core::rule_key(rule) == "DOMAIN-SUFFIX,youtube.com").unwrap();
+        app.action(Action::AddYoutube);
+        assert_eq!(app.editing_rule, Some(root));
+        app.action(Action::Submit);
+        assert_eq!(app.settings.rules.len(), multilink_core::YOUTUBE_DOMAINS.len());
+        assert_eq!(app.settings.rule_groups.len(), 1);
+    }
+
+    #[test]
+    fn connected_failover_toggle_is_committed_only_after_core_acknowledgement() {
+        let mut app = App::new(None);
+        let (commands, received) = mpsc::channel();
+        let (updates, receiver) = mpsc::channel();
+        app.tx = commands;
+        app.rx = receiver;
+        app.settings = Settings::default();
+        app.connected = true;
+        app.action(Action::ToggleRuleFailover);
+        assert!(app.settings.route_failover);
+        match received.recv().unwrap() {
+            Command::ApplyRuleFailover(settings) => assert!(!settings.route_failover),
+            _ => panic!("expected transactional failover update"),
+        }
+        updates.send(Update::OperationError("simulated reload failure".into())).unwrap();
+        app.drain();
+        assert!(app.settings.route_failover);
+        assert!(!app.busy);
+        app.action(Action::ToggleRuleFailover);
+        updates.send(Update::RuleFailoverApplied(false)).unwrap();
+        app.drain();
+        assert!(!app.settings.route_failover);
+        assert!(!app.busy);
     }
 }

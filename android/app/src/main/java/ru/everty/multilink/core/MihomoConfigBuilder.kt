@@ -10,6 +10,10 @@ import ru.everty.multilink.parser.ExtraNodes
 object MihomoConfigBuilder {
     const val VPN_DNS = "198.19.255.53"
 
+    @Volatile
+    var lastSkippedBrokenRules: List<RuleValidator.BrokenRule> = emptyList()
+        private set
+
     fun generateConfig(
         outputDir: File,
         settings: AppSettings,
@@ -26,7 +30,15 @@ object MihomoConfigBuilder {
 
         val allNodes = settings.getNodes()
         val enabledNodes = allNodes.filter { it.isEnabled }
-        val forcedNode = settings.getForcedNode()
+        val forcedNode = settings.getForcedNode()?.takeIf { it.isEnabled }
+        val allowFailover = settings.isRouteFailoverEnabled && !diagnostic
+        val audit = RuleValidator.auditRules(settings.getCustomRules())
+        lastSkippedBrokenRules = audit.brokenRules
+        val ruleTargetNodeIds = audit.validRules.asSequence()
+            .filter { it.isEnabled && it.action == "PROXY" }
+            .mapNotNull { it.targetNodeId }
+            .toSet()
+        val ruleNodes = enabledNodes.filter { it.id in ruleTargetNodeIds }
         val gateway = settings.lanGatewayKey
 
         val sb = StringBuilder()
@@ -38,6 +50,9 @@ object MihomoConfigBuilder {
             sb.appendLine("  - '$proxyAuth'")
         }
         sb.appendLine("mode: rule")
+        if (audit.validRules.any { it.type == "PROCESS-NAME" }) {
+            sb.appendLine("find-process-mode: always")
+        }
         sb.appendLine("tcp-concurrent: true")
         sb.appendLine("unified-delay: true")
         sb.appendLine(if (diagnostic) "log-level: info" else "log-level: warning")
@@ -100,13 +115,14 @@ object MihomoConfigBuilder {
         sb.appendLine("proxies:")
         sb.appendLine("  - {name: VPN_DNS, type: dns}")
 
-        val nodesToInclude = if (forcedNode != null && forcedNode.isEnabled) {
+        val baseNodes = if (forcedNode != null && !allowFailover) {
             listOf(forcedNode)
         } else if (enabledNodes.isNotEmpty()) {
             enabledNodes
         } else {
             allNodes.take(1)
         }
+        val nodesToInclude = (baseNodes + ruleNodes).distinctBy { it.id }
         if (gateway != null) {
             require(lanAddress != null && ExtraNodes.privateIpv4(lanAddress) && gateway.matches(Regex("[0-9a-f]{32}"))) {
                 "Для LAN-хоста нужна Wi-Fi или Ethernet сеть с частным IPv4"
@@ -171,66 +187,81 @@ object MihomoConfigBuilder {
         }
         sb.appendLine()
 
-        val mainProxyTarget: String
-        if (forcedNode != null && proxyNames.isNotEmpty()) {
-            mainProxyTarget = proxyNames[0]
-        } else if (proxyNames.size > 1) {
-            mainProxyTarget = "MULTI_LINK"
+        val pairs = nodesToInclude.mapIndexed { index, node -> proxyNames[index] to node }
+        val foreign = pairs.filter { !it.second.isRussianNode() }
+        val candidates = (if (foreign.isNotEmpty()) foreign else pairs)
+            .let { list -> if (policy == Policy.SMART) list.sortedBy { (_, n) ->
+                if (n.pingMs > 0) n.pingMs else 9999
+            } else list }.map { it.first }
+        val preferred = forcedNode?.let { node ->
+            nodesToInclude.indexOfFirst { it.id == node.id }.takeIf { it >= 0 }?.let { proxyNames[it] }
+        }
+        val groups = mutableListOf<Map<String, Any>>()
+        val mainProxyTarget = when {
+            preferred != null && (!allowFailover || candidates.all { it == preferred }) -> preferred
+            proxyNames.size > 1 -> {
+                val group = mutableMapOf<String, Any>(
+                    "name" to "MULTI_LINK",
+                    "type" to if (preferred != null || policy == Policy.STABLE) "fallback"
+                        else if (policy == Policy.BALANCE) "load-balance" else "url-test",
+                    "proxies" to if (preferred != null) listOf(preferred) + candidates.filter { it != preferred } else candidates,
+                    "url" to "https://www.gstatic.com/generate_204",
+                    "expected-status" to "204", "interval" to 15,
+                    "timeout" to 4500, "lazy" to false, "max-failed-times" to 1
+                )
+                if (group["type"] == "load-balance") group["strategy"] = "round-robin"
+                if (group["type"] == "url-test") group["tolerance"] = 100
+                groups += group
+                "MULTI_LINK"
+            }
+            proxyNames.isNotEmpty() -> proxyNames[0]
+            else -> "DIRECT"
+        }
+        val hasYoutube = audit.validRules.any { it.action == "PROXY" && YoutubeRoutes.matches(it, settings.youtubeDomains) }
+        if (hasYoutube && mainProxyTarget != "DIRECT") {
+            groups += mapOf(
+                "name" to "YOUTUBE", "type" to if (preferred != null) "fallback" else "url-test",
+                "proxies" to if (preferred != null) {
+                    listOf(preferred) + if (allowFailover) candidates.filter { it != preferred } else emptyList()
+                } else candidates,
+                "url" to YoutubeRoutes.HEALTH_URL, "expected-status" to "204",
+                "interval" to 15, "timeout" to 4500, "tolerance" to 100,
+                "max-failed-times" to 1, "lazy" to false
+            )
+        }
+        val ruleTargets = mutableMapOf<String, String>()
+        val selectedRuleNodeIds = audit.validRules.asSequence()
+            .filter { it.isEnabled && it.action == "PROXY" }
+            .mapNotNull { it.targetNodeId }
+            .distinct()
+        for ((index, nodeId) in selectedRuleNodeIds.withIndex()) {
+            val preferredIndex = nodesToInclude.indexOfFirst { it.id == nodeId }
+            if (preferredIndex < 0) continue
+            val preferredName = proxyNames[preferredIndex]
+            val ruleNeedsYoutubeProbe = audit.validRules.any {
+                it.isEnabled && it.action == "PROXY" && it.targetNodeId == nodeId &&
+                    YoutubeRoutes.matches(it, settings.youtubeDomains)
+            }
+            val ruleCandidates = (listOf(preferredName) + candidates.filter { it != preferredName }).distinct()
+            ruleTargets[nodeId] = if (allowFailover && ruleCandidates.size > 1) {
+                val groupName = "RULE_SERVER_$index"
+                groups += mapOf(
+                    "name" to groupName,
+                    "type" to "fallback",
+                    "proxies" to ruleCandidates,
+                    "url" to if (ruleNeedsYoutubeProbe) YoutubeRoutes.HEALTH_URL else "https://www.gstatic.com/generate_204",
+                    "expected-status" to "204",
+                    "interval" to 15,
+                    "timeout" to 4500,
+                    "max-failed-times" to 1,
+                    "lazy" to false
+                )
+                groupName
+            } else preferredName
+        }
+        if (groups.isNotEmpty()) {
             sb.appendLine("proxy-groups:")
-            sb.appendLine("  - name: MULTI_LINK")
-            when (policy) {
-                Policy.BALANCE -> {
-                    sb.appendLine("    type: load-balance")
-                    sb.appendLine("    strategy: round-robin")
-                    sb.appendLine("    url: 'https://www.gstatic.com/generate_204'")
-                    sb.appendLine("    interval: 60")
-                    sb.appendLine("    lazy: false")
-                }
-                Policy.STABLE -> {
-                    sb.appendLine("    type: fallback")
-                    sb.appendLine("    url: 'https://www.gstatic.com/generate_204'")
-                    sb.appendLine("    interval: 30")
-                    sb.appendLine("    lazy: false")
-                }
-                Policy.SMART -> {
-                    sb.appendLine("    type: url-test")
-                    sb.appendLine("    url: 'https://www.gstatic.com/generate_204'")
-                    sb.appendLine("    interval: 15")
-                    sb.appendLine("    tolerance: 15")
-                    sb.appendLine("    timeout: 2500")
-                    sb.appendLine("    max-failed-times: 1")
-                    sb.appendLine("    lazy: false")
-                    sb.appendLine("    expected-status: '204/200'")
-                }
-                Policy.LATENCY -> {
-                    sb.appendLine("    type: url-test")
-                    sb.appendLine("    url: 'https://www.gstatic.com/generate_204'")
-                    sb.appendLine("    interval: 20")
-                    sb.appendLine("    tolerance: 25")
-                    sb.appendLine("    timeout: 2500")
-                    sb.appendLine("    lazy: false")
-                }
-            }
-            sb.appendLine("    proxies:")
-            val autoProxies = if (forcedNode != null) {
-                proxyNames
-            } else {
-                val nonRu = nodesToInclude.mapIndexed { idx, n -> Pair(proxyNames[idx], n) }.filter { !it.second.isRussianNode() }
-                val candidates = if (nonRu.isNotEmpty()) nonRu else nodesToInclude.mapIndexed { idx, n -> Pair(proxyNames[idx], n) }
-                if (policy == Policy.SMART) {
-                    candidates.sortedBy { (_, n) -> if (n.pingMs > 0) n.pingMs else 9999 }.map { it.first }
-                } else {
-                    candidates.map { it.first }
-                }
-            }
-            for (pName in autoProxies) {
-                sb.appendLine("      - \"$pName\"")
-            }
-            sb.appendLine()
-        } else if (proxyNames.isNotEmpty()) {
-            mainProxyTarget = proxyNames[0]
-        } else {
-            mainProxyTarget = "DIRECT"
+            groups.forEach { sb.appendLine("  - " + Gson().toJson(it)) }
         }
 
         if (settings.isSplitRuEnabled) {
@@ -253,8 +284,12 @@ object MihomoConfigBuilder {
         }
         sb.appendLine("  - AND,((IP-CIDR,$VPN_DNS/32,no-resolve),(DST-PORT,53)),VPN_DNS")
         // User rules take precedence over the default country split.
-        for (rule in settings.getCustomRules().filter { it.isEnabled }) {
-            sb.appendLine("  - ${rule.toMihomoRule(mainProxyTarget)}")
+        // Validate each active rule so malformed or PC-only rules never break VPN startup.
+        for (rule in audit.validRules) {
+            val youtubeTarget = hasYoutube && YoutubeRoutes.matches(rule, settings.youtubeDomains)
+            val selectedTarget = rule.targetNodeId?.let(ruleTargets::get)
+            val target = selectedTarget ?: if (youtubeTarget) "YOUTUBE" else mainProxyTarget
+            sb.appendLine("  - ${rule.toMihomoRule(target)}")
         }
         if (settings.isSplitRuEnabled) {
             sb.appendLine("  - DOMAIN-SUFFIX,ru,DIRECT")

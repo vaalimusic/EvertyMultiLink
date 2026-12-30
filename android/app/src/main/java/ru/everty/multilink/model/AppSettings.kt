@@ -13,6 +13,9 @@ data class SyncResult(
 )
 
 class AppSettings(context: Context) {
+    val youtubeDomains = ru.everty.multilink.core.YoutubeRoutes.parseDomains(
+        context.assets.open("youtube-domains.txt").bufferedReader().use { it.readText() }
+    )
 
     private val prefs: SharedPreferences = context.getSharedPreferences("everty_settings", Context.MODE_PRIVATE)
     private val gson = Gson()
@@ -41,6 +44,10 @@ class AppSettings(context: Context) {
     var forcedNodeId: String?
         get() = prefs.getString(KEY_FORCED_NODE_ID, null)
         set(value) = prefs.edit().putString(KEY_FORCED_NODE_ID, value).apply()
+
+    var isRouteFailoverEnabled: Boolean
+        get() = prefs.getBoolean("route_failover", true)
+        set(value) = prefs.edit().putBoolean("route_failover", value).apply()
 
     var policy: Policy
         get() {

@@ -110,10 +110,39 @@ class HomeFragment : Fragment() {
             val currentState = EvertyVpnService.currentState
             if (currentState == EvertyVpnService.STATE_CONNECTED || currentState == EvertyVpnService.STATE_CONNECTING) {
                 updateVpnState(EvertyVpnService.STATE_DISCONNECTED)
+                (activity as? MainActivity)?.toggleVpn()
             } else {
-                updateVpnState(EvertyVpnService.STATE_CONNECTING)
+                val audit = ru.everty.multilink.core.RuleValidator.auditRules(settings.getCustomRules())
+                if (audit.brokenRules.isNotEmpty()) {
+                    val details = buildString {
+                        append("Найдено проблемных или несовместимых правил: ${audit.brokenRules.size}.\n\n")
+                        audit.brokenRules.take(4).forEach { b ->
+                            append("• ${b.rule.type}: ${b.rule.pattern}\n  ${b.reason}\n")
+                        }
+                        if (audit.brokenRules.size > 4) {
+                            append("… и ещё ${audit.brokenRules.size - 4}\n")
+                        }
+                        append("\nОтключить проблемные правила и подключиться?")
+                    }
+                    com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                        .setTitle("⚠️ Проблемные правила")
+                        .setMessage(details)
+                        .setPositiveButton("Отключить и подключиться") { _, _ ->
+                            val brokenIds = audit.brokenRules.map { it.rule.id }.toSet()
+                            val updated = settings.getCustomRules().map { r ->
+                                if (r.id in brokenIds) r.copy(isEnabled = false) else r
+                            }
+                            settings.saveCustomRules(updated)
+                            updateVpnState(EvertyVpnService.STATE_CONNECTING)
+                            (activity as? MainActivity)?.toggleVpn()
+                        }
+                        .setNegativeButton("Отмена", null)
+                        .show()
+                } else {
+                    updateVpnState(EvertyVpnService.STATE_CONNECTING)
+                    (activity as? MainActivity)?.toggleVpn()
+                }
             }
-            (activity as? MainActivity)?.toggleVpn()
         }
 
         binding.frameConnectCircle.setOnFocusChangeListener { _, hasFocus ->

@@ -376,7 +376,6 @@ impl Canvas<'_> {
             Action::OpenAboutSite
             | Action::OpenGitHub
             | Action::OpenDonate
-            | Action::OpenTelegram
             | Action::CopyProxy => true,
             Action::ShareNode(_) | Action::ShareSubscription(_) => true,
             Action::OpenLanSync | Action::CopyQrContent => !self.busy,
@@ -412,6 +411,8 @@ impl Canvas<'_> {
             | Action::AddRuDomains
             | Action::AddProcessRule
             | Action::AddAntigravity
+            | Action::AddYoutube
+            | Action::ToggleRuleFailover
             | Action::RuleField(_)
             | Action::RuleDetails(_)
             | Action::ToggleRule(_)
@@ -958,10 +959,12 @@ impl App {
                 })
                 .unwrap_or_else(|| "Время подключения  —".into());
             c.text(w / 2.0 - 92.0, 360.0, &timer, 12.0, MUTED, false);
-            c.text(
+            let compact_notice = i18n::tr(language, &self.notice);
+            c.fitted_text(
                 24.0,
                 h - 116.0,
-                &shortened(i18n::tr(language, &self.notice).as_ref(), 42),
+                w - 48.0,
+                compact_notice.lines().next().unwrap_or_default(),
                 11.0,
                 MUTED,
                 false,
@@ -1735,12 +1738,11 @@ impl App {
                     MUTED,
                     false,
                 );
-                let button_w = (width - 56.0 - 36.0) / 4.0;
+                let button_w = (width - 56.0 - 24.0) / 3.0;
                 for (i, (label, action, primary)) in [
                     ("Поддержать ↗", Action::OpenDonate, true),
                     ("Everty ↗", Action::OpenAboutSite, false),
                     ("GitHub ↗", Action::OpenGitHub, false),
-                    ("Telegram ↗", Action::OpenTelegram, false),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1809,6 +1811,11 @@ impl App {
                         Action::ExportRoutes,
                         "Экспортировать правила в файл",
                     );
+                    c.button(
+                        w - 404.0, 166.0, 190.0,
+                        if self.settings.route_failover { "Резерв правил · Вкл" } else { "Резерв правил · Выкл" },
+                        Action::ToggleRuleFailover, self.settings.route_failover,
+                    );
                 }
                 let toolbar_y = if self.show_antigravity_patches {
                     128.0
@@ -1862,6 +1869,10 @@ impl App {
                         25,
                         Action::AddAntigravity,
                         "Правило для Antigravity",
+                    );
+                    c.icon_button(
+                        w - 383.0, 264.0, 26, Action::AddYoutube,
+                        "Шаблон YouTube · видео, изображения и API",
                     );
                     let rect = search_field(
                         &mut c,
@@ -2385,10 +2396,14 @@ impl App {
                     .take(((h - 620.0) / 30.0).max(1.0) as usize)
                     .enumerate()
                 {
-                    c.text(
+                    c.fitted_text(
                         x,
                         566.0 + i as f64 * 30.0,
-                        &shortened(i18n::tr(language, log).as_ref(), 100),
+                        width,
+                        i18n::tr(language, log)
+                            .lines()
+                            .next()
+                            .unwrap_or_default(),
                         12.0,
                         MUTED,
                         false,
@@ -2947,6 +2962,7 @@ impl App {
             let mx = (w - 660.0) / 2.0;
             let modal_height = match modal {
                 Modal::MacPatchConsent(_) => 400.0,
+                Modal::BrokenRules(_) => 420.0,
                 Modal::ProcessRule if cfg!(target_os = "macos") => 384.0,
                 Modal::Rule | Modal::ProcessRule | Modal::RuRule => 360.0,
                 Modal::ShareQr { .. } | Modal::LanSync { .. } => 420.0,
@@ -2955,6 +2971,77 @@ impl App {
             };
             let my = (h - modal_height) / 2.0;
             c.card(mx, my, 660.0, modal_height);
+            if let Modal::BrokenRules(broken) = modal {
+                let total = broken.len();
+                c.text(
+                    mx + 28.0,
+                    my + 24.0,
+                    "Обнаружены проблемные правила",
+                    21.0,
+                    WARNING,
+                    true,
+                );
+                c.text(
+                    mx + 28.0,
+                    my + 66.0,
+                    &format!(
+                        "Найдено несовместимых или повреждённых правил: {total}.\nИз-за них ядро не может запустить подключение."
+                    ),
+                    13.0,
+                    TEXT,
+                    false,
+                );
+                let mut y = my + 120.0;
+                for item in broken.iter().take(4) {
+                    c.text(
+                        mx + 28.0,
+                        y,
+                        &format!("• {}", shortened(&item.rule, 68)),
+                        12.0,
+                        TEXT,
+                        true,
+                    );
+                    c.text(
+                        mx + 42.0,
+                        y + 18.0,
+                        &shortened(&item.reason, 72),
+                        11.0,
+                        MUTED,
+                        false,
+                    );
+                    y += 44.0;
+                }
+                if total > 4 {
+                    c.text(
+                        mx + 28.0,
+                        y,
+                        &format!("… и ещё {} правил", total - 4),
+                        12.0,
+                        MUTED,
+                        false,
+                    );
+                }
+                c.button(mx + 28.0, my + 356.0, 110.0, "Отмена", Action::Close, false);
+                c.button(
+                    mx + 150.0,
+                    my + 356.0,
+                    165.0,
+                    "К маршрутам",
+                    Action::OpenRoutingFromModal,
+                    false,
+                );
+                c.button(
+                    mx + 327.0,
+                    my + 356.0,
+                    305.0,
+                    "Отключить и подключиться",
+                    Action::DisableBrokenRulesAndConnect,
+                    true,
+                );
+                self.input_rect = None;
+                self.hits = c.hits;
+                return c.b.finish();
+            }
             if let Modal::MacPatchConsent(restore) = modal {
                 c.text(
                     mx + 28.0,
@@ -4293,13 +4380,20 @@ impl App {
                     .as_ref()
                     .map(|v| v.rules.len())
                     .unwrap_or(0);
+                let skipped = self.imported_routing_skipped.len();
                 c.text(mx + 28.0, my + 24.0, "Импорт маршрутов", 23.0, TEXT, true);
                 c.text(
                     mx + 28.0,
                     my + 80.0,
-                    &format!("В файле: {count} правил. Будут импортированы заметки и политика."),
+                    &if skipped > 0 {
+                        format!(
+                            "В файле: {count} совместимых правил (отфильтровано несовместимых: {skipped})."
+                        )
+                    } else {
+                        format!("В файле: {count} правил. Будут импортированы заметки и политика.")
+                    },
                     13.0,
-                    TEXT,
+                    if skipped > 0 { WARNING } else { TEXT },
                     false,
                 );
                 c.text(

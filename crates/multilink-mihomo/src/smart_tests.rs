@@ -3,7 +3,7 @@ use std::{
     io::Write,
     net::TcpListener,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         Arc,
     },
     thread,
@@ -12,6 +12,7 @@ use std::{
 struct ProxyStub {
     port: u16,
     failed: Arc<AtomicBool>,
+    fail_code: Arc<AtomicU16>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -22,11 +23,14 @@ impl ProxyStub {
         listener.set_nonblocking(true).unwrap();
         let failed = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let fail_code = Arc::new(AtomicU16::new(403));
+        let code = fail_code.clone();
         let (fail, halt) = (failed.clone(), stop.clone());
         let task = thread::spawn(move || {
             while !halt.load(Ordering::Relaxed) {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let fail = fail.clone();
+                    let code = code.clone();
                     thread::spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -63,9 +67,13 @@ impl ProxyStub {
                         }
                         thread::sleep(Duration::from_millis(latency));
                         let status = if fail.load(Ordering::Relaxed)
-                            && first.contains("site-test.invalid")
-                        {
-                            "403 Forbidden"
+                            && (first.contains("site-test.invalid") || first.contains("youtube.com") || first.contains("googlevideo.com") || first.contains("ytimg.com")) {
+                            match code.load(Ordering::Relaxed) {
+                                0 => return,
+                                200 => "200 OK",
+                                429 => "429 Too Many Requests",
+                                _ => "403 Forbidden",
+                            }
                         } else {
                             "204 No Content"
                         };
@@ -79,6 +87,7 @@ impl ProxyStub {
         Self {
             port,
             failed,
+            fail_code,
             stop,
             thread: Some(task),
         }
@@ -111,11 +120,36 @@ fn free_port() -> u16 {
 
 #[test]
 fn smart_site_routes_choose_fast_proxy_and_fail_over_without_direct_route() {
+    exercise_failover(false, 403);
+}
+
+#[test]
+fn youtube_403_switches_all_service_domains_to_backup() {
+    exercise_failover(true, 403);
+}
+
+#[test]
+fn youtube_429_switches_to_backup() {
+    exercise_failover(true, 429);
+}
+
+#[test]
+fn youtube_200_placeholder_is_not_healthy() {
+    exercise_failover(true, 200);
+}
+
+#[test]
+fn youtube_disconnected_primary_uses_backup_and_recovers() {
+    exercise_failover(true, 0);
+}
+
+fn exercise_failover(youtube: bool, failure_code: u16) {
     if !binary().is_file() {
         return;
     }
     let fast = ProxyStub::new("fast", 5);
     let slow = ProxyStub::new("slow", 230);
+    fast.fail_code.store(failure_code, Ordering::Relaxed);
     let mut settings = Settings::default();
     settings.policy = Policy::Smart;
     settings.nodes = multilink_core::parse_subscription("vless://00000000-0000-4000-8000-000000000001@example.invalid:443#DE-fast\nvless://00000000-0000-4000-8000-000000000002@example.invalid:444#US-slow").unwrap();
@@ -123,7 +157,11 @@ fn smart_site_routes_choose_fast_proxy_and_fail_over_without_direct_route() {
         node.proxy =
             serde_yaml::from_str(&format!("type: http\nserver: 127.0.0.1\nport: {port}")).unwrap();
     }
-    settings.rules = vec!["DOMAIN-SUFFIX,site-test.invalid,MULTILINK".into()];
+    settings.rules = if youtube {
+        multilink_core::youtube_rules("DE-fast")
+    } else {
+        vec!["DOMAIN-SUFFIX,site-test.invalid,MULTILINK".into()]
+    };
     let mut value: Value = serde_yaml::from_str(&config(&settings, "smart-test").unwrap()).unwrap();
     let (mixed, api) = (free_port(), free_port());
     value["mixed-port"] = json!(mixed);
@@ -136,7 +174,6 @@ fn smart_site_routes_choose_fast_proxy_and_fail_over_without_direct_route() {
         });
         group["interval"] = json!(1);
         group["lazy"] = json!(false);
-        group["expected-status"] = json!("200-399/401/404");
     }
     let site_group = value["proxy-groups"][1]["name"]
         .as_str()
@@ -194,7 +231,8 @@ fn smart_site_routes_choose_fast_proxy_and_fail_over_without_direct_route() {
         .build()
         .unwrap();
     wait_for("DE-fast");
-    let response = traffic.get("http://site-test.invalid/").send().unwrap();
+    let traffic_url = if youtube { "http://www.youtube.com/" } else { "http://site-test.invalid/" };
+    let response = traffic.get(traffic_url).send().unwrap();
     assert_eq!(
         response
             .headers()
@@ -218,7 +256,7 @@ fn smart_site_routes_choose_fast_proxy_and_fail_over_without_direct_route() {
         global["now"], "DE-fast",
         "a site-specific failure must not switch all traffic"
     );
-    let response = traffic.get("http://site-test.invalid/").send().unwrap();
+    let response = traffic.get(traffic_url).send().unwrap();
     assert_eq!(
         response
             .headers()
@@ -229,4 +267,14 @@ fn smart_site_routes_choose_fast_proxy_and_fail_over_without_direct_route() {
         response.status(),
         response.headers()
     );
+    if youtube {
+        for url in ["http://r1.googlevideo.com/video", "http://i.ytimg.com/image"] {
+            let response = traffic.get(url).send().unwrap();
+            assert_eq!(response.headers().get("X-Test-Node").unwrap(), "slow");
+        }
+        fast.failed.store(false, Ordering::Relaxed);
+        wait_for("DE-fast");
+        let response = traffic.get(traffic_url).send().unwrap();
+        assert_eq!(response.headers().get("X-Test-Node").unwrap(), "fast");
+    }
 }

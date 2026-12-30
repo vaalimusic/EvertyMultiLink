@@ -10,6 +10,8 @@ pub use profile::*;
 mod access;
 pub use access::*;
 mod extra_import;
+mod youtube;
+pub use youtube::*;
 pub use extra_import::{is_lan_node, LAN_CIPHER, LAN_PORT};
 pub mod antigravity_patch;
 
@@ -504,6 +506,10 @@ impl Policy {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default = "default_route_failover")]
+    pub route_failover: bool,
+    #[serde(default)]
+    pub youtube_routes_migrated: bool,
     #[serde(default)]
     pub lan_gateway: Option<String>,
     #[serde(default = "default_language")]
@@ -551,6 +557,9 @@ pub struct Settings {
 }
 fn default_smart_tolerance() -> u32 {
     100
+}
+fn default_route_failover() -> bool {
+    true
 }
 fn default_system_proxy() -> bool {
     !cfg!(target_os = "macos")
@@ -617,6 +626,8 @@ pub fn server_route_name(target: &str) -> Option<String> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            route_failover: true,
+            youtube_routes_migrated: false,
             lan_gateway: None,
             language: default_language(),
             access: None,
@@ -675,6 +686,26 @@ pub fn retain_rule_groups(groups: &mut Vec<Vec<String>>, rules: &[String]) {
         !group.is_empty()
     });
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokenRule {
+    pub rule: String,
+    pub key: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RuleAudit {
+    pub valid_rules: Vec<String>,
+    pub broken_active: Vec<BrokenRule>,
+    pub broken_all: Vec<BrokenRule>,
+}
+
+#[derive(Clone)]
+pub struct AdaptiveRoutingImport {
+    pub config: RoutingConfig,
+    pub skipped: Vec<BrokenRule>,
+}
+
 impl RoutingConfig {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
@@ -713,6 +744,102 @@ impl RoutingConfig {
             .retain(|key, _| value.rules.iter().any(|rule| rule_key(rule) == *key));
         retain_rule_groups(&mut value.groups, &value.rules);
         Ok(value)
+    }
+
+    /// Adaptive import: accepts both desktop RoutingConfig JSON and Android
+    /// custom-rule JSON exports, keeping all valid rules and reporting
+    /// incompatible/broken rules instead of aborting the whole import.
+    pub fn decode_adaptive(text: &str) -> Result<AdaptiveRoutingImport, String> {
+        if text.len() > 2 * 1024 * 1024 {
+            return Err("Файл маршрутов превышает 2 МБ".into());
+        }
+        let raw: serde_json::Value = serde_json::from_str(text)
+            .map_err(|_| "Ожидается JSON-конфиг маршрутов MultiLink".to_owned())?;
+
+        let (policy, raw_rules, mut notes, mut groups) = if raw.get("rules").is_some() {
+            let version = raw.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+            if version != 1 {
+                return Err("Неподдерживаемая версия конфига маршрутов".into());
+            }
+            let policy = raw
+                .get("policy")
+                .and_then(|v| serde_json::from_value::<Policy>(v.clone()).ok())
+                .unwrap_or_default();
+            let rules: Vec<String> = raw
+                .get("rules")
+                .and_then(|v| v.as_array())
+                .ok_or("Ожидается список правил в конфиге маршрутов")?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let notes: std::collections::BTreeMap<String, String> = raw
+                .get("notes")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let groups: Vec<Vec<String>> = raw
+                .get("groups")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            (policy, rules, notes, groups)
+        } else if let Some(arr) = raw
+            .as_array()
+            .or_else(|| raw.get("customRules").and_then(|v| v.as_array()))
+        {
+            // Android CustomRule JSON array: [{pattern, type, action, isEnabled}, ...]
+            let mut rules = Vec::new();
+            for item in arr {
+                if item.get("isEnabled").and_then(|v| v.as_bool()) == Some(false) {
+                    continue;
+                }
+                let pattern = item.get("pattern").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let kind = item
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("DOMAIN-KEYWORD")
+                    .trim();
+                let action = match item.get("action").and_then(|v| v.as_str()).unwrap_or("DIRECT") {
+                    "PROXY" => "MULTILINK",
+                    other => other,
+                };
+                if !pattern.is_empty() {
+                    rules.push(format!("{kind},{pattern},{action}"));
+                }
+            }
+            (Policy::default(), rules, Default::default(), Vec::new())
+        } else {
+            return Err("Ожидается JSON-конфиг маршрутов MultiLink".into());
+        };
+
+        if raw_rules.len() > 5000 {
+            return Err("В конфиге слишком много правил".into());
+        }
+        if notes
+            .values()
+            .any(|note| note.len() > 4096 || note.contains('\0'))
+        {
+            return Err("Заметка превышает 4096 байт или содержит недопустимые символы".into());
+        }
+
+        let audit = diagnose_rules(&raw_rules, &std::collections::BTreeSet::new());
+        if audit.valid_rules.is_empty() && !raw_rules.is_empty() {
+            return Err(audit
+                .broken_all
+                .first()
+                .map(|b| format!("Нет совместимых правил: {}", b.reason))
+                .unwrap_or_else(|| "В конфиге нет совместимых правил".into()));
+        }
+        notes.retain(|key, _| audit.valid_rules.iter().any(|rule| rule_key(rule) == *key));
+        retain_rule_groups(&mut groups, &audit.valid_rules);
+        Ok(AdaptiveRoutingImport {
+            config: Self {
+                version: 1,
+                policy,
+                rules: audit.valid_rules,
+                notes,
+                groups,
+            },
+            skipped: audit.broken_all,
+        })
     }
     pub fn merged(&self, settings: &Settings) -> Self {
         let mut rules = settings.rules.clone();
@@ -1669,6 +1796,7 @@ pub fn direct_rule(input: &str) -> Result<String, String> {
         || (!domain.contains('.')
             && domain != "localhost"
             && domain != "ru"
+            && domain != "youtube"
             && domain != "xn--p1ai")
         || domain.parse::<std::net::Ipv4Addr>().is_ok()
         || domain.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -1685,128 +1813,133 @@ pub fn direct_rule(input: &str) -> Result<String, String> {
     Ok(format!("DOMAIN-SUFFIX,{domain},DIRECT"))
 }
 
-/// Canonicalize saved route rules, including migration of old no-resolve IP
-/// rules. Reject raw rule syntax and unknown targets before it reaches Mihomo.
-pub fn normalize_direct_rules(rules: &[String]) -> Result<Vec<String>, String> {
-    let mut result = Vec::new();
-    let mut seen = HashSet::new();
-    for rule in rules {
-        let parts: Vec<_> = rule.split(',').collect();
-        let target = parts.get(2).copied().unwrap_or_default();
-        if !(parts.len() == 3
-            || (parts.len() == 4 && parts[3] == "no-resolve" && parts[0].starts_with("IP-CIDR")))
-            || !(target == "DIRECT"
-                || target == "MULTILINK"
-                || (target.len() <= 8192 && server_route_name(target).is_some())
-                || target.strip_prefix("COUNTRY-").is_some_and(|code| {
-                    code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase())
-                })
-                || (target.len() <= 128
-                    && !target.is_empty()
-                    && !target.starts_with("COUNTRY-")
-                    && !target.starts_with("SERVER:")
-                    && target.chars().all(|c| !c.is_control() && c != ',')))
-            || ![
-                "DOMAIN-SUFFIX",
-                "IP-CIDR",
-                "IP-CIDR6",
-                "RULE-SET",
-                "PROCESS-NAME",
-                "PROCESS-PATH",
-                "PROCESS-PATH-WILDCARD",
-            ]
-            .contains(&parts[0])
-        {
-            return Err("В списке исключений есть некорректное правило".into());
-        }
-        if parts[0] == "RULE-SET" {
-            if parts[1] != "RU-SITES" || parts.len() != 3 {
-                return Err("Неизвестный набор правил".into());
-            }
-            let canonical = format!("RULE-SET,RU-SITES,{target}");
-            if seen.insert(rule_key(&canonical)) {
-                result.push(canonical);
-            }
-            continue;
-        }
-        if parts[0] == "PROCESS-NAME" {
-            let process = parts[1];
-            let mac_name = cfg!(unix);
-            if process.is_empty()
-                || process.len() > 128
-                || (mac_name
-                    && process
-                        .chars()
-                        .any(|c| c.is_control() || matches!(c, '/' | '\\' | ',' | '*')))
-                || (!mac_name
-                    && (!process.to_ascii_lowercase().ends_with(".exe")
-                        || process.chars().any(|c| {
-                            c.is_control()
-                                || matches!(
-                                    c,
-                                    '/' | '\\' | ',' | '*' | '<' | '>' | ':' | '"' | '|' | '?'
-                                )
-                        })))
-            {
-                return Err(if mac_name {
-                    "Укажите имя процесса или полный путь к приложению"
-                } else {
-                    "Укажите имя приложения в формате program.exe"
-                }
-                .into());
-            }
-            let process = if cfg!(target_os = "linux")
-                || (mac_name && !process.to_ascii_lowercase().ends_with(".exe"))
-            {
-                process.to_owned()
-            } else {
-                process.to_ascii_lowercase()
-            };
-            let canonical = format!("PROCESS-NAME,{process},{target}");
-            if seen.insert(rule_key(&canonical)) {
-                result.push(canonical);
-            }
-            continue;
-        }
-        if matches!(parts[0], "PROCESS-PATH" | "PROCESS-PATH-WILDCARD") {
-            let path = parts[1];
-            let wildcard = parts[0] == "PROCESS-PATH-WILDCARD";
-            let checked = if wildcard {
-                path.strip_suffix('*')
-                    .ok_or("Некорректный путь приложения")?
-            } else {
-                path
-            };
-            if !std::path::Path::new(path).is_absolute()
-                || path.len() > 4096
-                || checked
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, ',' | '*' | '?' | '[' | ']'))
-                || (wildcard && !checked.ends_with(".app/Contents/"))
-                || std::path::Path::new(path)
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return Err("Укажите полный путь к исполняемому файлу приложения".into());
-            }
-            let canonical = format!("{},{path},{target}", parts[0]);
-            if seen.insert(rule_key(&canonical)) {
-                result.push(canonical);
-            }
-            continue;
-        }
-        let direct = direct_rule(parts[1])?;
-        let canonical = format!("{},{target}", direct.rsplit_once(',').unwrap().0);
-        if canonical.split(',').next() != Some(parts[0]) {
-            return Err("Тип исключения не соответствует адресу".into());
-        }
-        if seen.insert(rule_key(&canonical)) {
-            result.push(canonical);
-        }
+/// Validate and canonicalize a single route rule for the current OS.
+pub fn validate_single_rule(rule: &str) -> Result<String, String> {
+    let parts: Vec<_> = rule.split(',').collect();
+    let kind = parts.first().copied().unwrap_or_default();
+    let value = parts.get(1).copied().unwrap_or_default();
+    let target = parts.get(2).copied().unwrap_or_default();
+    if !(parts.len() == 3
+        || (parts.len() == 4 && parts[3] == "no-resolve" && kind.starts_with("IP-CIDR")))
+        || !(target == "DIRECT"
+            || target == "MULTILINK"
+            || target == "REJECT"
+            || (target.len() <= 8192 && server_route_name(target).is_some())
+            || target.strip_prefix("COUNTRY-").is_some_and(|code| {
+                code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase())
+            })
+            || (target.len() <= 128
+                && !target.is_empty()
+                && !target.starts_with("COUNTRY-")
+                && !target.starts_with("SERVER:")
+                && target.chars().all(|c| !c.is_control() && c != ',')))
+        || ![
+            "DOMAIN",
+            "DOMAIN-SUFFIX",
+            "DOMAIN-KEYWORD",
+            "IP-CIDR",
+            "IP-CIDR6",
+            "RULE-SET",
+            "PROCESS-NAME",
+            "PROCESS-PATH",
+            "PROCESS-PATH-WILDCARD",
+        ]
+        .contains(&kind)
+    {
+        return Err("Некорректный синтаксис или неподдерживаемый тип правила".into());
     }
-    // An explicit site exception takes precedence over broad country presets,
-    // regardless of the order in which the user added them.
-    result.sort_by_key(|rule| {
+    if kind == "RULE-SET" {
+        if value != "RU-SITES" || parts.len() != 3 {
+            return Err("Неизвестный набор правил".into());
+        }
+        return Ok(format!("RULE-SET,RU-SITES,{target}"));
+    }
+    if kind == "DOMAIN-KEYWORD" {
+        let kw = value.trim().to_ascii_lowercase();
+        if kw.is_empty()
+            || kw.len() > 253
+            || kw.chars().any(|c| c.is_control() || c == ',' || c.is_whitespace())
+        {
+            return Err("Некорректное ключевое слово домена".into());
+        }
+        return Ok(format!("DOMAIN-KEYWORD,{kw},{target}"));
+    }
+    if kind == "DOMAIN" {
+        let direct = direct_rule(value)?;
+        let domain = direct
+            .strip_prefix("DOMAIN-SUFFIX,")
+            .and_then(|s| s.strip_suffix(",DIRECT"))
+            .ok_or("Тип исключения не соответствует адресу")?;
+        return Ok(format!("DOMAIN,{domain},{target}"));
+    }
+    if kind == "PROCESS-NAME" {
+        let process = value;
+        let mac_name = cfg!(unix);
+        if process.is_empty()
+            || process.len() > 128
+            || (mac_name
+                && process
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '/' | '\\' | ',' | '*')))
+            || (!mac_name
+                && (!process.to_ascii_lowercase().ends_with(".exe")
+                    || process.chars().any(|c| {
+                        c.is_control()
+                            || matches!(
+                                c,
+                                '/' | '\\' | ',' | '*' | '<' | '>' | ':' | '"' | '|' | '?'
+                            )
+                    })))
+        {
+            return Err(if mac_name {
+                "Укажите имя процесса или полный путь к приложению"
+            } else {
+                "Правило процесса несовместимо с Windows (нужен формат program.exe)"
+            }
+            .into());
+        }
+        let process = if cfg!(target_os = "linux")
+            || (mac_name && !process.to_ascii_lowercase().ends_with(".exe"))
+        {
+            process.to_owned()
+        } else {
+            process.to_ascii_lowercase()
+        };
+        return Ok(format!("PROCESS-NAME,{process},{target}"));
+    }
+    if matches!(kind, "PROCESS-PATH" | "PROCESS-PATH-WILDCARD") {
+        let path = value;
+        let wildcard = kind == "PROCESS-PATH-WILDCARD";
+        let checked = if wildcard {
+            path.strip_suffix('*')
+                .ok_or("Некорректный путь приложения")?
+        } else {
+            path
+        };
+        if !std::path::Path::new(path).is_absolute()
+            || path.len() > 4096
+            || checked
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ',' | '*' | '?' | '[' | ']'))
+            || (wildcard && !checked.ends_with(".app/Contents/"))
+            || std::path::Path::new(path)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("Путь приложения несовместим с текущей ОС или некорректен".into());
+        }
+        return Ok(format!("{kind},{path},{target}"));
+    }
+    let direct = direct_rule(value)?;
+    let canonical = format!("{},{target}", direct.rsplit_once(',').unwrap().0);
+    if canonical.split(',').next() != Some(kind) {
+        return Err("Тип исключения не соответствует адресу".into());
+    }
+    Ok(canonical)
+}
+
+fn sort_canonical_rules(rules: &mut [String]) {
+    rules.sort_by_key(|rule| {
         if rule.starts_with("PROCESS-") {
             0
         } else if rule.starts_with("RULE-SET,RU-SITES,") {
@@ -1819,6 +1952,60 @@ pub fn normalize_direct_rules(rules: &[String]) -> Result<Vec<String>, String> {
             0
         }
     });
+}
+
+/// Inspect all rules individually, separating valid rules from broken/incompatible ones.
+pub fn diagnose_rules(
+    rules: &[String],
+    disabled_rules: &std::collections::BTreeSet<String>,
+) -> RuleAudit {
+    let mut valid_rules = Vec::new();
+    let mut broken_active = Vec::new();
+    let mut broken_all = Vec::new();
+    let mut seen = HashSet::new();
+    for rule in rules {
+        let key = rule_key(rule);
+        match validate_single_rule(rule) {
+            Ok(canonical) => {
+                if seen.insert(rule_key(&canonical)) {
+                    valid_rules.push(canonical);
+                }
+            }
+            Err(reason) => {
+                let item = BrokenRule {
+                    rule: rule.clone(),
+                    key: key.clone(),
+                    reason,
+                };
+                if !disabled_rules.contains(&key) {
+                    broken_active.push(item.clone());
+                }
+                broken_all.push(item);
+            }
+        }
+    }
+    sort_canonical_rules(&mut valid_rules);
+    RuleAudit {
+        valid_rules,
+        broken_active,
+        broken_all,
+    }
+}
+
+/// Canonicalize saved route rules, including migration of old no-resolve IP
+/// rules. Reject raw rule syntax and unknown targets before it reaches Mihomo.
+pub fn normalize_direct_rules(rules: &[String]) -> Result<Vec<String>, String> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    for rule in rules {
+        let canonical = validate_single_rule(rule)?;
+        if seen.insert(rule_key(&canonical)) {
+            result.push(canonical);
+        }
+    }
+    // An explicit site exception takes precedence over broad country presets,
+    // regardless of the order in which the user added them.
+    sort_canonical_rules(&mut result);
     Ok(result)
 }
 
@@ -1831,8 +2018,8 @@ pub fn rules_from_input(input: &str, process: bool, target: &str) -> Result<Vec<
     if values.is_empty() {
         return Err("Введите домен или имя приложения".into());
     }
-    if values.len() > 128 {
-        return Err("За один раз можно добавить не более 128 адресов или приложений".into());
+    if values.len() > 512 {
+        return Err("За один раз можно добавить не более 512 адресов или приложений".into());
     }
     let mut rules = Vec::new();
     for value in values {
@@ -2616,5 +2803,41 @@ mod tests {
                 .unwrap(),
             "xhttp"
         );
+    }
+
+    #[test]
+    fn diagnose_rules_separates_broken_and_accepts_android_keywords() {
+        let rules = vec![
+            "DOMAIN-KEYWORD,2ip.ru,DIRECT".to_string(),
+            "DOMAIN,ya.ru,DIRECT".to_string(),
+            "MATCH,DIRECT".to_string(),
+            "DOMAIN-SUFFIX,bad domain with spaces,DIRECT".to_string(),
+        ];
+        let mut disabled = std::collections::BTreeSet::new();
+        disabled.insert(rule_key("MATCH,DIRECT"));
+        let audit = diagnose_rules(&rules, &disabled);
+        assert_eq!(audit.valid_rules.len(), 2);
+        assert_eq!(audit.broken_all.len(), 2);
+        assert_eq!(audit.broken_active.len(), 1);
+        assert_eq!(
+            audit.broken_active[0].rule,
+            "DOMAIN-SUFFIX,bad domain with spaces,DIRECT"
+        );
+    }
+
+    #[test]
+    fn adaptive_routing_import_accepts_android_json_and_filters_broken() {
+        let android_json = r#"[
+            {"pattern": "2ip.ru", "type": "DOMAIN-KEYWORD", "action": "DIRECT", "isEnabled": true},
+            {"pattern": "youtube.com", "type": "DOMAIN-SUFFIX", "action": "PROXY", "isEnabled": true},
+            {"pattern": "bad rule,comma", "type": "DOMAIN-SUFFIX", "action": "DIRECT", "isEnabled": true}
+        ]"#;
+        let imported = RoutingConfig::decode_adaptive(android_json).unwrap();
+        assert_eq!(imported.config.rules.len(), 2);
+        assert_eq!(imported.skipped.len(), 1);
+        assert!(imported
+            .config
+            .rules
+            .contains(&"DOMAIN-SUFFIX,youtube.com,MULTILINK".to_string()));
     }
 }

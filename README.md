@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.6"><img src="https://img.shields.io/badge/Release-v1.2.6-6FE6B4?style=flat-square" alt="Release v1.2.6" /></a>
+  <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/tag/v1.2.8"><img src="https://img.shields.io/badge/Release-v1.2.8-6FE6B4?style=flat-square" alt="Release v1.2.8" /></a>
   <img src="https://img.shields.io/badge/Language-Rust%20%7C%20Kotlin-DEA584?style=flat-square" alt="Rust &amp; Kotlin" />
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20TV-0078D6?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/UI-EvertyUI%20(Zero%20WebView)%20%7C%20Material-2EA043?style=flat-square" alt="UI" />
@@ -18,7 +18,6 @@
   <a href="#русский">🇷🇺 Русский</a> •
   <a href="#english">🇬🇧 English</a> •
   <a href="https://github.com/vaalimusic/EvertyMultiLink/releases/latest">Скачать / Download</a> •
-  <a href="https://t.me/evertymultilink">Telegram сообщество</a> •
   <a href="https://pay.cloudtips.ru/p/8f8f4a60">Поддержать / Donate ❤️</a> •
   <a href="https://desk.everty.ru/opensource">Everty OpenSource</a>
 </p>
@@ -37,7 +36,6 @@
 **Everty MultiLink** — высокопроизводительный нативный клиент для **Windows, macOS, Linux, Android и Android TV**, реализующий интеллектуальную раздельную маршрутизацию (Split Tunneling), управление пулами серверов и мгновенную синхронизацию между устройствами через QR-коды и локальную сеть Wi-Fi без облачных посредников.
 
 - **Автор проекта:** [Артур Валиев (Arthur Valiev)](https://desk.everty.ru/opensource)
-- **Telegram сообщество:** [https://t.me/evertymultilink](https://t.me/evertymultilink)
 - **Лицензия:** [MIT License](LICENSE)
 - **Поддержать разработку:** [CloudTips Donate ❤️](https://pay.cloudtips.ru/p/8f8f4a60)
 - **Экосистема проектов:** [https://desk.everty.ru/opensource](https://desk.everty.ru/opensource)
@@ -156,7 +154,6 @@ cd android
 **Everty MultiLink** is a high-performance native smart VPN & proxy routing client for **Windows, macOS, Linux, Android, and Android TV**, featuring intelligent split tunneling, multi-protocol server management, and zero-cloud QR / Wi-Fi synchronization between devices.
 
 - **Author:** [Arthur Valiev](https://desk.everty.ru/opensource)
-- **Telegram Community:** [https://t.me/evertymultilink](https://t.me/evertymultilink)
 - **License:** [MIT License](LICENSE)
 - **Support Development:** [CloudTips Donate ❤️](https://pay.cloudtips.ru/p/8f8f4a60)
 - **Open-Source Ecosystem:** [https://desk.everty.ru/opensource](https://desk.everty.ru/opensource)
@@ -263,6 +260,5 @@ cd android
 - **Release Notes:** [docs/releases/1.2.6.md](docs/releases/1.2.6.md)
 - **Platform Guides:** [macOS](docs/macos.md) · [Linux](docs/linux.md) · [macOS Antigravity Patcher](docs/antigravity-macos.md)
 - **Author:** [Arthur Valiev](https://desk.everty.ru/opensource)
-- **Telegram Community:** [https://t.me/evertymultilink](https://t.me/evertymultilink)
 - **License:** [MIT License](LICENSE) © 2026 Arthur Valiev
 - **Donate:** Support development via [CloudTips](https://pay.cloudtips.ru/p/8f8f4a60) ❤️

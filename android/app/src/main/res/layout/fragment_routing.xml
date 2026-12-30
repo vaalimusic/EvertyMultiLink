@@ -139,6 +139,22 @@
                 app:backgroundTint="@null"
                 android:layout_marginBottom="12dp" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnYoutubeTemplate"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:text="Шаблон YouTube"
+                android:textAllCaps="false"
+                android:layout_marginBottom="12dp" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchRouteFailover"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Резерв выбранного сервера"
+                android:textColor="@color/text_primary"
+                android:layout_marginBottom="12dp" />
+
             <!-- Search Custom Rules -->
             <LinearLayout
                 android:id="@+id/layoutSearchRules"
@@ -630,58 +646,6 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/github_desc"
-                    android:textColor="@color/accent_mint"
-                    android:textSize="12sp"
-                    android:layout_marginTop="2dp" />
-            </LinearLayout>
-
-            <ImageView
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:src="@android:drawable/ic_menu_send"
-                android:contentDescription="Open Link"
-                app:tint="@color/text_muted" />
-        </LinearLayout>
-
-        <!-- 9. Telegram Group Link Card -->
-        <LinearLayout
-            android:id="@+id/cardTelegramLink"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:background="@drawable/card_tv_focusable"
-            android:padding="16dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:layout_marginBottom="28dp">
-
-            <ImageView
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:src="@drawable/ic_telegram"
-                android:contentDescription="Telegram Logo"
-                android:layout_marginEnd="14dp"
-                app:tint="@color/text_primary" />
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/telegram_title"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/telegram_desc"
                     android:textColor="@color/accent_mint"
                     android:textSize="12sp"
                     android:layout_marginTop="2dp" />

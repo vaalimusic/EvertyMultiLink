@@ -62,6 +62,7 @@ struct ProbeInstance {
     id: String,
     child: Option<Child>,
     dir: PathBuf,
+    _job: multilink_platform::ChildJob,
 }
 
 impl Drop for ProbeInstance {
@@ -167,6 +168,7 @@ impl ProbeInstance {
             id,
             child: Some(child),
             dir,
+            _job,
         })
     }
 }

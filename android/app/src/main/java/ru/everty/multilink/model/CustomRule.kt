@@ -7,10 +7,14 @@ data class CustomRule(
     val pattern: String,
     val type: String = "DOMAIN-KEYWORD", // DOMAIN-SUFFIX, DOMAIN-KEYWORD, DOMAIN, IP-CIDR
     val action: String = "DIRECT",       // DIRECT, PROXY
+    val targetNodeId: String? = null,
     var isEnabled: Boolean = true
 ) {
     fun toMihomoRule(proxyGroupName: String = "MULTI_LINK"): String {
-        val target = if (action == "DIRECT") "DIRECT" else proxyGroupName
+        val target = when (action) {
+            "DIRECT", "REJECT" -> action
+            else -> proxyGroupName
+        }
         return "$type,$pattern,$target"
     }
 }

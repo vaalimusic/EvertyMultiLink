@@ -145,4 +145,64 @@ class ConfigParserTest {
         assertTrue(nodes.any { it.name == "🇮🇹Италия SS" && it.outbound?.get("type") == "ss" })
         assertTrue(nodes.any { it.name == "🇹🇷⚪Турция (БС-3)☁️" && it.type == "xhttp" })
     }
+
+    @Test
+    fun shareUriPreservesRealityAndHysteria2Fields() {
+        val yaml = """
+            proxies:
+            - name: DE-Reality
+              type: vless
+              server: example.com
+              port: 8443
+              uuid: 337261ba-e7bc-4c81-9442-9580a3da8b3c
+              network: tcp
+              flow: xtls-rprx-vision
+              tls: true
+              servername: zoom.us
+              client-fingerprint: firefox
+              reality-opts:
+                public-key: TEST_PBK_KEY
+                short-id: 99bc67ff
+            - name: NL-HY2
+              type: hysteria2
+              server: hy.example.com
+              port: 8449
+              password: my-secret-password
+              sni: sni.example.com
+              alpn:
+              - h3
+        """.trimIndent()
+
+        val nodes = ConfigParser.parse(yaml)
+        val vlessUri = nodes[0].toShareUri()
+        assertTrue(vlessUri.startsWith("vless://"))
+        assertTrue(vlessUri.contains("pbk=TEST_PBK_KEY"))
+        assertTrue(vlessUri.contains("sid=99bc67ff"))
+        assertTrue(vlessUri.contains("flow=xtls-rprx-vision"))
+
+        val hy2Uri = nodes[1].toShareUri()
+        assertTrue(hy2Uri.startsWith("hysteria2://my-secret-password@hy.example.com:8449"))
+        assertTrue(hy2Uri.contains("sni=sni.example.com"))
+    }
+
+    @Test
+    fun ruleValidatorAdaptivelyImportsDesktopRoutingJson() {
+        val desktopJson = """
+            {
+              "version": 1,
+              "policy": "Smart",
+              "rules": [
+                "DOMAIN-SUFFIX,youtube.com,MULTILINK",
+                "PROCESS-NAME,chrome.exe,DIRECT",
+                "IP-CIDR,192.168.0.0/16,DIRECT",
+                "DOMAIN-SUFFIX,broken domain with spaces,DIRECT"
+              ]
+            }
+        """.trimIndent()
+
+        val res = ru.everty.multilink.core.RuleValidator.importAdaptiveRoutingJson(desktopJson)!!
+        assertEquals(2, res.imported.size)
+        assertEquals(2, res.skipped.size)
+        assertEquals("PROXY", res.imported[0].action)
+    }
 }
